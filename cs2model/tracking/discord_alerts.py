@@ -363,23 +363,33 @@ def notify_graded_results(
     now_iso = datetime.now(timezone.utc).isoformat()
     tr = build_track_record_payload(db_path=db_path)
 
-    ab = tr.get("tier_ab") or {}
-    ab_w, ab_l = int(ab.get("wins") or 0), int(ab.get("losses") or 0)
-    ab_hr = f"{ab['hit_rate'] * 100:.1f}%" if ab.get("hit_rate") is not None else "—"
+    by_tier = tr.get("by_tier") or []
+    ab_w = sum(int(x.get("wins") or 0) for x in by_tier if str(x.get("tier") or "").upper() in ("A", "B"))
+    ab_l = sum(int(x.get("losses") or 0) for x in by_tier if str(x.get("tier") or "").upper() in ("A", "B"))
+    ab_hr = f"{ab_w / (ab_w + ab_l) * 100:.1f}%" if (ab_w + ab_l) > 0 else "—"
     all_hr = f"{tr['hit_rate'] * 100:.1f}%" if tr.get("hit_rate") is not None else "—"
     record_line = f"**Tier A/B:** `{ab_w:,}W – {ab_l:,}L` (`{ab_hr}`) · **All Graded:** `{int(tr.get('graded') or 0):,}` (`{all_hr}`)"
 
     conn = sqlite3.connect(str(db_path))
     try:
         conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            """SELECT id, source, player, team, opponent, stat, maps, line, side, tier, actual, outcome
-               FROM picks
-               WHERE outcome IN ('win', 'loss', 'push')
-                 AND COALESCE(prematch, '') != 'uncertain'
-                 AND UPPER(COALESCE(tier, '')) IN ('A', 'B')
-               ORDER BY id ASC"""
-        ).fetchall()
+        excl: set[str] = set()
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='audit_exclusions'").fetchone():
+            excl = {
+                str(r[0])
+                for r in conn.execute("SELECT row_id FROM audit_exclusions WHERE tbl='picks'").fetchall()
+            }
+        rows = [
+            r for r in conn.execute(
+                """SELECT id, source, player, team, opponent, stat, maps, line, side, tier, actual, outcome
+                   FROM picks
+                   WHERE outcome IN ('win', 'loss', 'push', 'void')
+                     AND COALESCE(prematch, '') != 'uncertain'
+                     AND UPPER(COALESCE(tier, '')) IN ('A', 'B')
+                   ORDER BY id ASC"""
+            ).fetchall()
+            if str(r["id"]) not in excl
+        ]
     finally:
         conn.close()
 
@@ -419,10 +429,12 @@ def notify_graded_results(
         bw = sum(1 for r in batch if r["outcome"] == "win")
         bl = sum(1 for r in batch if r["outcome"] == "loss")
         bp = sum(1 for r in batch if r["outcome"] == "push")
-        rec_tag = f"{bw}W – {bl}L" + (f" – {bp}P" if bp else "")
+        bv = sum(1 for r in batch if r["outcome"] == "void")
+        rec_tag = f"{bw}W – {bl}L" + (f" – {bp}P" if bp else "") + (f" – {bv}V" if bv else "")
         lines = []
         for r in batch:
-            badge = "WIN" if r["outcome"] == "win" else ("LOSS" if r["outcome"] == "loss" else "PUSH")
+            out = r["outcome"]
+            badge = "WIN" if out == "win" else ("LOSS" if out == "loss" else ("VOID" if out == "void" else "PUSH"))
             stat_lbl = "HS" if "head" in str(r.get("stat") or "").lower() else "Kills"
             side = str(r.get("side") or "").title()
             act = r.get("actual")
