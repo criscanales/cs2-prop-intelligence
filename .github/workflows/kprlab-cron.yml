@@ -38,7 +38,7 @@ jobs:
         run: python -m cs2model.cli cloud-pull
 
       - name: Crawl recent finished CS2 maps (last 3 days)
-        run: python -m cs2model.cli crawl --days 3
+        run: python -m cs2model.cli crawl --days 3 --no-prune
 
       - name: Grade finished picks and sync track record
         run: python -m cs2model.cli grade
