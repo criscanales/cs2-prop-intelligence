@@ -689,8 +689,10 @@ def sync_to_supabase(
     out_dir: Path = OUT_DIR,
     db_path: Path = DB_PATH,
     maps_csv: Path = MAPS_CSV,
+    sync_slate: bool = True,
+    sync_track_record: bool = True,
 ) -> bool:
-    """Push latest CS2 slate and verified track record to Supabase Postgres.
+    """Push latest CS2 slate and/or verified track record to Supabase Postgres.
 
     Returns True when synced, False when DATABASE_URL is unset/invalid.
     """
@@ -698,8 +700,15 @@ def sync_to_supabase(
     if not url:
         return False
 
-    slate = build_slate_payload(out_dir=out_dir, db_path=db_path, maps_csv=maps_csv)
-    track = build_track_record_payload(db_path=db_path)
+    updates: list[tuple[str, dict[str, Any]]] = []
+    slate = build_slate_payload(out_dir=out_dir, db_path=db_path, maps_csv=maps_csv) if sync_slate else None
+    track = build_track_record_payload(db_path=db_path) if sync_track_record else None
+    if slate is not None:
+        updates.append(("slate", slate))
+    if track is not None:
+        updates.append(("track_record", track))
+    if not updates:
+        return True
     now = time.time()
 
     with _pg_connect(url) as conn:
@@ -713,7 +722,7 @@ def sync_to_supabase(
             """
         )
         conn.execute("ALTER TABLE kpr_cs2_snapshots ENABLE ROW LEVEL SECURITY")
-        for kind, payload in (("slate", slate), ("track_record", track)):
+        for kind, payload in updates:
             conn.execute(
                 """
                 INSERT INTO kpr_cs2_snapshots (kind, payload, updated_at)
@@ -725,20 +734,19 @@ def sync_to_supabase(
                 (kind, json.dumps(payload), now),
             )
     log.info(
-        "Synced KPR Lab web snapshot to Supabase: %d slate lines, %d peek lines, %d graded picks",
-        len(slate["lines"]),
-        len(slate["peek"]),
-        track.get("graded", 0),
+        "Synced KPR Lab web snapshot to Supabase: slate=%s, graded=%s",
+        len(slate["lines"]) if slate is not None else "unchanged",
+        track.get("graded", 0) if track is not None else "unchanged",
     )
     return True
 
 
-def maybe_sync_to_supabase() -> bool:
+def maybe_sync_to_supabase(*, sync_slate: bool = True, sync_track_record: bool = True) -> bool:
     """Safe post-run hook for CLI slate/grade commands; never raises."""
     if not get_database_url():
         return False
     try:
-        return sync_to_supabase()
+        return sync_to_supabase(sync_slate=sync_slate, sync_track_record=sync_track_record)
     except Exception as exc:
         log.warning("Supabase web sync failed (non-fatal): %s", exc)
         return False

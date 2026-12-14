@@ -150,6 +150,8 @@ def slate_cmd(platforms, sims, log_picks, st):
     slate = res["slate"]
     print(f"{res['n_lines']} lines, {res['n_books']} matches with odds, {len(res['unmatched'])} unmatched")
     if slate.empty:
+        from .tracking.supabase_sync import maybe_sync_to_supabase
+        maybe_sync_to_supabase()
         return
     payouts = load_yaml("payouts.yaml")
     pd.set_option("display.width", 220)
@@ -193,7 +195,7 @@ def grade_cmd():
     n = store.grade(pr.hist, pr.resolve_player)
     summ, _, _ = store.performance()
     print(f"graded {n} picks; performance: {summ}")
-    maybe_sync_to_supabase()
+    maybe_sync_to_supabase(sync_slate=False)
 
 
 def regrade_cmd(dry_run=False):
