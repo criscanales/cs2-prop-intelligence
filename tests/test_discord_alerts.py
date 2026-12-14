@@ -16,8 +16,21 @@ def test_rejects_non_discord_url(monkeypatch):
     assert DA.get_webhook_url() is None
 
 
-def test_dedupes_and_links_website(tmp_path: Path, monkeypatch):
+def test_prob_to_american_ml():
+    assert DA._prob_to_american_ml(0.682) == "-214 (68.2%)"
+    assert DA._prob_to_american_ml(0.38) == "+163 (38.0%)"
+    assert DA._prob_to_american_ml(None) == "N/A"
+
+
+def test_dedupes_and_formats_pickfinder_embed(tmp_path: Path, monkeypatch):
     sent_path = tmp_path / "discord_sent.json"
+    maps_csv = tmp_path / "player_maps.csv"
+    maps_csv.write_text(
+        "date,match_id,game_id,map_number,map_name,player,team,opponent,won,rounds,team_rounds,opp_rounds,kills,deaths,assists,headshots,adr,kast,rating\n"
+        "2026-10-02,m1,g1,1,de_ancient,oopee,Prestige,NAVI Junior,1,20,13,7,14,10,3,7,80,70,6.2\n"
+        "2026-10-02,m1,g2,2,de_mirage,oopee,Prestige,NAVI Junior,0,22,9,13,12,14,2,6,72,65,5.8\n",
+        encoding="utf-8",
+    )
     monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://discord.com/api/webhooks/123/abc")
 
     posted = []
@@ -39,6 +52,8 @@ def test_dedupes_and_links_website(tmp_path: Path, monkeypatch):
             "opponent": "Natus Vincere Junior", "maps_label": "Maps 1+2",
             "stat": "kills", "line": 31.5, "side": "under", "model_mean": 28.5,
             "p_side": 0.643, "edge": 0.141, "tier": "B",
+            "start_time": "2026-12-14T11:40:00.000Z",
+            "reason": "UNDER 31.5: model 28.5 (0.61 KPR L10, opp allows 0.66 KPR, 38% map win, 11% OT/map)",
         },
         {
             "source": "underdog", "player": "Jelo", "team": "Prestige Esport",
@@ -48,15 +63,17 @@ def test_dedupes_and_links_website(tmp_path: Path, monkeypatch):
         },
     ]
 
-    # First run alerts only Tier B (skips Tier C by default) and links website
-    assert DA.notify_new_picks(picks, sent_path=sent_path) == 1
+    assert DA.notify_new_picks(picks, sent_path=sent_path, maps_csv=maps_csv) == 1
     assert len(posted) == 1
     embed = posted[0]["embeds"][0]
+    assert embed["title"] == "oopee Under 31.5 Maps 1-2 Kills"
     assert embed["url"] == "https://kprlab-v2.onrender.com"
-    assert "https://kprlab-v2.onrender.com" in embed["description"]
-    assert len(embed["fields"]) == 1
-    assert "oopee" in embed["fields"][0]["name"]
+    fields = {f["name"]: f["value"] for f in embed["fields"]}
+    assert fields["App"] == "Underdog"
+    assert fields["Avg L10"] == "26.0 (-5.5 vs line)"
+    assert fields["H2H"] == "26.0 (1g)"
+    assert fields["Team ML (IP)"] == "+163 (38.0%)"
 
-    # Second run with same picks sends 0 duplicates
-    assert DA.notify_new_picks(picks, sent_path=sent_path) == 0
+    # Second run sends 0 duplicates
+    assert DA.notify_new_picks(picks, sent_path=sent_path, maps_csv=maps_csv) == 0
     assert len(posted) == 1

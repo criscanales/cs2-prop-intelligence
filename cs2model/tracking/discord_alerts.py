@@ -1,4 +1,4 @@
-"""Deduped Discord webhook alerts for new Tier A/B +EV CS2 picks.
+"""PickFinder-style deduped Discord webhook alerts for new Tier A/B +EV CS2 picks.
 
 Set DISCORD_WEBHOOK_URL to a Discord channel webhook URL to enable alerts.
 Optional env vars:
@@ -10,12 +10,15 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from ..scraper.http import ROOT
+from .supabase_sync import MAPS_CSV, _build_player_profiles, _norm_team
 
 log = logging.getLogger(__name__)
 
@@ -66,45 +69,165 @@ def _save_sent(path: Path, data: dict[str, float]) -> None:
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
-def build_discord_payload(picks: list[dict[str, Any]], *, web_url: str | None = None) -> dict[str, Any]:
+def _prob_to_american_ml(p: float | None) -> str:
+    if p is None or p <= 0.005 or p >= 0.995:
+        return "N/A"
+    if p >= 0.5:
+        ml = -round(100.0 * p / (1.0 - p))
+        return f"{ml} ({p * 100:.1f}%)"
+    ml = round(100.0 * (1.0 - p) / p)
+    return f"+{ml} ({p * 100:.1f}%)"
+
+
+def _extract_team_win_prob(r: dict[str, Any]) -> float | None:
+    for k in ("p_match", "p_team_win", "p_map", "team_win_prob"):
+        v = r.get(k)
+        if v is not None:
+            try:
+                f = float(v)
+                if 0.0 < f < 1.0:
+                    return f
+            except (TypeError, ValueError):
+                pass
+    reason = str(r.get("reason") or "")
+    m = re.search(r"(\d+(?:\.\d+)?)%\s*(?:map|match)?\s*win", reason, re.I)
+    if m:
+        return float(m.group(1)) / 100.0
+    return None
+
+
+def _format_discord_time(start_time: Any) -> str:
+    if not start_time:
+        return "TBD"
+    s = str(start_time).strip()
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return f"<t:{int(dt.timestamp())}:f>"
+    except Exception:
+        return s[:16]
+
+
+def _l10_and_h2h(r: dict[str, Any], prof: dict[str, Any] | None) -> tuple[float | None, float | None, str]:
+    """Return (l10_avg, l10_hit_rate, h2h_text) matching the pick's stat & Maps 1+2 / single-map scope."""
+    if not prof:
+        return None, None, "N/A"
+    stat = "headshots" if "head" in str(r.get("stat") or "").lower() else "kills"
+    maps_lbl = str(r.get("maps_label") or r.get("maps") or "Maps 1+2").lower()
+    is_series = ("1+2" in maps_lbl) or ("1-2" in maps_lbl) or ("2" in maps_lbl and "map 2" not in maps_lbl)
+    log_rows = (prof.get("recent_series") if is_series else prof.get("recent_maps")) or []
+    vals = [float(x[stat]) for x in log_rows[:10] if x.get(stat) is not None]
+
+    line = r.get("line")
+    side = str(r.get("side") or "over").lower()
+    l10_avg = round(sum(vals) / len(vals), 1) if vals else None
+    l10_hr = None
+    if vals and line is not None:
+        lf = float(line)
+        decided = [v for v in vals if v != lf]
+        if decided:
+            hits = sum(1 for v in decided if (v < lf if side == "under" else v > lf))
+            l10_hr = hits / len(decided)
+
+    opp_norm = _norm_team(str(r.get("opponent") or ""))
+    h2h_vals = [
+        float(x[stat])
+        for x in log_rows
+        if x.get(stat) is not None and opp_norm and _norm_team(str(x.get("opponent") or "")) == opp_norm
+    ]
+    if h2h_vals:
+        h2h_txt = f"{sum(h2h_vals) / len(h2h_vals):.1f} ({len(h2h_vals)}g)"
+    else:
+        h2h_txt = "N/A"
+    return l10_avg, l10_hr, h2h_txt
+
+
+def _source_label(src: str) -> str:
+    s = (src or "").strip().lower()
+    if "prizepicks" in s and "underdog" in s:
+        return "PP + UD"
+    if "prizepicks" in s:
+        return "PrizePicks"
+    if "underdog" in s:
+        return "Underdog"
+    return (src or "—").title()
+
+
+def build_discord_payload(
+    picks: list[dict[str, Any]],
+    *,
+    web_url: str | None = None,
+    profiles: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     site = (web_url or os.environ.get("KPRLAB_WEB_URL") or DEFAULT_WEB_URL).strip().rstrip("/")
-    n = len(picks)
-    fields = []
+    icon_url = f"{site}/static/kpr-icon.png"
+    profs = profiles or {}
+    now_iso = datetime.now(timezone.utc).isoformat()
+    embeds = []
+
     for r in picks[:10]:
         player = r.get("player") or "—"
         team = r.get("team") or ""
         opp = r.get("opponent") or "—"
         matchup = f"{team} vs {opp}" if team else f"vs {opp}"
-        side = str(r.get("side") or "").upper()
+        side = str(r.get("side") or "over").title()
         line = r.get("line")
-        stat = str(r.get("stat") or "kills").title()
-        maps = r.get("maps_label") or r.get("maps") or "Maps 1+2"
+        stat_raw = str(r.get("stat") or "kills").lower()
+        stat_lbl = "HS" if "head" in stat_raw else "Kills"
+        maps = str(r.get("maps_label") or r.get("maps") or "Maps 1-2").replace("1+2", "1-2")
         tier = str(r.get("tier") or "—").upper()
-        src = str(r.get("source") or "").upper()
-        model_mean = r.get("model_mean")
-        p_side = r.get("p_side")
+        app_lbl = _source_label(str(r.get("source") or ""))
         edge = r.get("edge")
-        m_str = f"{float(model_mean):.1f}" if model_mean is not None else "—"
-        p_str = f"{float(p_side) * 100:.1f}%" if p_side is not None else "—"
-        e_str = f"+{float(edge) * 100:.1f}%" if edge is not None else "—"
-        fields.append({
-            "name": f"Tier {tier} · {player} — {side} {line} {stat} ({maps})",
-            "value": f"{matchup} · Book: **{src}** · Model: `{m_str}` · Win: `{p_str}` · Edge: **`{e_str}`**",
-            "inline": False,
+        model_mean = r.get("model_mean")
+
+        prof = profs.get(player.strip().lower())
+        l10_avg, l10_hr, h2h_txt = _l10_and_h2h(r, prof)
+        win_p = _extract_team_win_prob(r)
+        ml_txt = _prob_to_american_ml(win_p)
+        time_txt = _format_discord_time(r.get("start_time"))
+
+        # Summary sentence (PickFinder style)
+        desc_parts = []
+        if l10_hr is not None:
+            verb = "stayed under" if side.lower() == "under" else "cleared"
+            desc_parts.append(f"{player} has {verb} this line **{l10_hr * 100:.0f}%** of the time in the last 10")
+        if win_p is not None and team:
+            desc_parts.append(f"{team} has a **{win_p * 100:.1f}%** projected map win rate")
+        if model_mean is not None and edge is not None:
+            desc_parts.append(f"model **{float(model_mean):.1f}** (**+{float(edge) * 100:.1f}%** edge)")
+        summary = ", and ".join(desc_parts[:2]) + (f" — {desc_parts[2]}." if len(desc_parts) > 2 else ".") if desc_parts else f"Live calibrated CS2 prop on [KPR Lab]({site})."
+
+        if l10_avg is not None and line is not None:
+            diff = l10_avg - float(line)
+            l10_txt = f"{l10_avg:.1f} ({diff:+.1f} vs line)"
+        else:
+            l10_txt = "N/A"
+
+        embeds.append({
+            "title": f"{player} {side} {line} {maps} {stat_lbl}",
+            "url": site,
+            "description": summary,
+            "color": 0xE8752A,
+            "fields": [
+                {"name": "App", "value": app_lbl, "inline": True},
+                {"name": "Matchup", "value": matchup, "inline": True},
+                {"name": "Time", "value": time_txt, "inline": True},
+                {"name": "Avg L10", "value": l10_txt, "inline": True},
+                {"name": "H2H", "value": h2h_txt, "inline": True},
+                {"name": "Team ML (IP)", "value": ml_txt, "inline": True},
+            ],
+            "footer": {
+                "text": f"KPR Lab | Tier {tier} CS2 {side} · kprlab-v2.onrender.com",
+                "icon_url": icon_url,
+            },
+            "timestamp": now_iso,
         })
 
     return {
         "username": "KPR Lab",
-        "embeds": [
-            {
-                "title": f"KPR Lab · {n} New +EV CS2 {'Pick' if n == 1 else 'Picks'}",
-                "url": site,
-                "description": f"Live calibrated CS2 props — [Open KPR Lab Board →]({site})",
-                "color": 0xE8752A,
-                "fields": fields,
-                "footer": {"text": f"KPR Lab · {site}"},
-            }
-        ],
+        "avatar_url": icon_url,
+        "embeds": embeds,
     }
 
 
@@ -113,8 +236,9 @@ def notify_new_picks(
     *,
     sent_path: Path = SENT_PATH,
     web_url: str | None = None,
+    maps_csv: Path = MAPS_CSV,
 ) -> int:
-    """Send a Discord webhook alert for unseen Tier A/B +EV picks. Returns count alerted."""
+    """Send PickFinder-style Discord webhook alerts for unseen Tier A/B +EV picks."""
     url = get_webhook_url()
     if not url or not picks:
         return 0
@@ -139,7 +263,8 @@ def notify_new_picks(
     if not fresh:
         return 0
 
-    payload = build_discord_payload(fresh, web_url=web_url)
+    profiles = _build_player_profiles(fresh, maps_csv=maps_csv) if maps_csv.is_file() else {}
+    payload = build_discord_payload(fresh, web_url=web_url, profiles=profiles)
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
