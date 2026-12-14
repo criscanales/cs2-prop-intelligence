@@ -182,8 +182,10 @@ def slate_cmd(platforms, sims, log_picks, st):
                                    "+".join(map(str, slate.loc[i, "maps"])), slate.loc[i, "side"], slate.loc[i, "line"]))
                           for i in s.leg_ids]
                 store.log_slip(s.platform, s.play, leg_db, s.p_all, s.ev, s.stake, s.hit_dist, con)
+    from .tracking.discord_alerts import maybe_notify_discord
     from .tracking.supabase_sync import maybe_sync_to_supabase
     maybe_sync_to_supabase()
+    maybe_notify_discord(ev)
 
 
 def grade_cmd():

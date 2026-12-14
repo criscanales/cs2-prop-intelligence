@@ -41,6 +41,7 @@ META_FILES = (
     "player_roles.json",
     "pinnacle_last_good.json",
     "manifest.json",
+    "discord_sent.json",
 )
 
 
