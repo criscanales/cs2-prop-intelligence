@@ -163,3 +163,12 @@ def test_other_books_unaffected_by_pinnacle_outage(monkeypatch):
     monkeypatch.setattr(books, "pinnacle_last_good", lambda: None)
     got = books.fetch_all_books(("pinnacle", "polymarket"))
     assert got[0] == ["poly"] and len(got[1]) == 1 and got[1][0].startswith("pinnacle: temporarily unavailable")
+
+
+def test_bo3_stdlib_fallback_on_403(monkeypatch, tmp_path):
+    monkeypatch.setattr(http, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(http._session, "request", lambda *a, **k: Resp(403))
+    monkeypatch.setattr(http, "_stdlib_get_json", lambda url, **k: {"ok": True, "url": url})
+    got = http.fetch_json("https://api.bo3.gg/api/v2/matches/finished", params={"date": "2026-12-13"}, min_interval=0)
+    assert got == {"ok": True, "url": "https://api.bo3.gg/api/v2/matches/finished"}
+

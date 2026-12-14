@@ -13,6 +13,9 @@ import os
 import random
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 import requests
@@ -152,6 +155,17 @@ def cached_at(url, *, params=None, method="GET", body=None):
     return p.stat().st_mtime if p.exists() else None
 
 
+def _stdlib_get_json(url, *, params=None, headers=None, timeout=30):
+    """Fallback using Python's stdlib urllib.request when urllib3's TLS defaults hit a 403 on bo3.gg."""
+    full_url = f"{url}?{urllib.parse.urlencode(params)}" if params else url
+    req_headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    if headers:
+        req_headers.update(headers)
+    req = urllib.request.Request(full_url, headers=req_headers, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
 def fetch_json(url, *, params=None, headers=None, method="GET", body=None,
                ttl: float | None = 0, min_interval=0.6, retries=4, timeout=30, max_backoff=8.0,
                circuit: CircuitBreaker | None = None):
@@ -183,6 +197,16 @@ def fetch_json(url, *, params=None, headers=None, method="GET", body=None,
             time.sleep(backoff_delay(attempt, cap=max_backoff))
             continue
         ms = (time.time() - t0) * 1000
+        if r.status_code == 403 and method.upper() == "GET" and host.endswith("bo3.gg"):
+            try:
+                data = _stdlib_get_json(url, params=params, headers=headers, timeout=timeout)
+                if circuit is not None:
+                    circuit.success()
+                if ttl != 0:
+                    cache_put(key, data)
+                return data
+            except (urllib.error.URLError, json.JSONDecodeError, OSError):
+                pass
         if r.status_code >= 400:
             log.warning("%s %s %s -> %d in %.0f ms (attempt %d/%d) %s", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                         method, path, r.status_code, ms, attempt + 1, retries + 1, safe_headers(r.headers))
