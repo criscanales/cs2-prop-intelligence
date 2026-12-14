@@ -155,15 +155,33 @@ def cached_at(url, *, params=None, method="GET", body=None):
     return p.stat().st_mtime if p.exists() else None
 
 
-def _stdlib_get_json(url, *, params=None, headers=None, timeout=30):
+class _StdlibResp:
+    def __init__(self, status_code: int, headers: dict, body: bytes):
+        self.status_code = status_code
+        self.headers = headers
+        self._body = body
+
+    def json(self):
+        return json.loads(self._body.decode("utf-8"))
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError(f"HTTP {self.status_code}")
+
+
+def _stdlib_request(url, *, params=None, headers=None, timeout=30) -> _StdlibResp:
     """Fallback using Python's stdlib urllib.request when urllib3's TLS defaults hit a 403 on bo3.gg."""
     full_url = f"{url}?{urllib.parse.urlencode(params)}" if params else url
     req_headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     if headers:
         req_headers.update(headers)
     req = urllib.request.Request(full_url, headers=req_headers, method="GET")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return _StdlibResp(resp.status, dict(resp.headers.items()), resp.read())
+    except urllib.error.HTTPError as e:
+        hdrs = dict(e.headers.items()) if e.headers else {}
+        return _StdlibResp(e.code, hdrs, e.read() if e.fp else b"")
 
 
 def fetch_json(url, *, params=None, headers=None, method="GET", body=None,
@@ -198,15 +216,17 @@ def fetch_json(url, *, params=None, headers=None, method="GET", body=None,
             continue
         ms = (time.time() - t0) * 1000
         if r.status_code == 403 and method.upper() == "GET" and host.endswith("bo3.gg"):
+            _throttle(host, min_interval)
             try:
-                data = _stdlib_get_json(url, params=params, headers=headers, timeout=timeout)
-                if circuit is not None:
-                    circuit.success()
-                if ttl != 0:
-                    cache_put(key, data)
-                return data
-            except (urllib.error.URLError, json.JSONDecodeError, OSError):
-                pass
+                r = _stdlib_request(url, params=params, headers=headers, timeout=timeout)
+            except (urllib.error.URLError, OSError) as e:
+                if attempt == retries:
+                    err = UpstreamUnavailable(f"{type(e).__name__} from {host}")
+                    if circuit is not None:
+                        circuit.failure(str(err))
+                    raise err from e
+                time.sleep(backoff_delay(attempt, cap=max_backoff))
+                continue
         if r.status_code >= 400:
             log.warning("%s %s %s -> %d in %.0f ms (attempt %d/%d) %s", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                         method, path, r.status_code, ms, attempt + 1, retries + 1, safe_headers(r.headers))
