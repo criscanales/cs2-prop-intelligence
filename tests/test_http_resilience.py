@@ -163,3 +163,22 @@ def test_other_books_unaffected_by_pinnacle_outage(monkeypatch):
     monkeypatch.setattr(books, "pinnacle_last_good", lambda: None)
     got = books.fetch_all_books(("pinnacle", "polymarket"))
     assert got[0] == ["poly"] and len(got[1]) == 1 and got[1][0].startswith("pinnacle: temporarily unavailable")
+
+
+def test_bo3_stdlib_fallback_on_403_and_retries_429(monkeypatch, tmp_path):
+    monkeypatch.setattr(http, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(http._session, "request", lambda *a, **k: Resp(403))
+    throttles = []
+    monkeypatch.setattr(http, "_throttle", lambda h, m: throttles.append((h, m)))
+    sleeps = []
+    monkeypatch.setattr(http.time, "sleep", lambda s: sleeps.append(s))
+    calls = [
+        Resp(429, headers={"Retry-After": "1"}),
+        Resp(200, body={"ok": True}),
+    ]
+    monkeypatch.setattr(http, "_stdlib_request", lambda url, **k: calls.pop(0))
+    got = http.fetch_json("https://api.bo3.gg/api/v2/matches/finished", params={"date": "2026-12-13"}, min_interval=0.5)
+    assert got == {"ok": True}
+    assert sleeps == [1.0]
+    assert len(throttles) == 4  # primary + fallback for each of the 2 attempts
+
