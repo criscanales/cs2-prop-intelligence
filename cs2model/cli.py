@@ -22,6 +22,7 @@ def main(argv=None):
     s.add_argument("--sims", type=int, default=None)
     s.add_argument("--log-picks", action="store_true", help="record +EV picks and best slips in tracking.db")
     sub.add_parser("grade", help="grade logged picks/slips against bo3 results")
+    sub.add_parser("sync-web", help="push latest slate and tracking.db summary to Supabase for the web app")
     rg = sub.add_parser("regrade", help="re-check settled picks/preds against bo3 results and fix wrong settlements")
     rg.add_argument("--dry-run", action="store_true")
     au = sub.add_parser("audit-tracking", help="exclude post-start and rescheduled-duplicate records from reports (append-only)")
@@ -74,6 +75,11 @@ def main(argv=None):
         regrade_cmd(a.dry_run)
     elif a.cmd == "grade":
         grade_cmd()
+    elif a.cmd == "sync-web":
+        from .tracking.supabase_sync import sync_to_supabase
+        if not sync_to_supabase():
+            raise SystemExit("DATABASE_URL is not set to a postgres:// or postgresql:// URI")
+        print("synced KPR Lab web snapshot to Supabase")
     elif a.cmd == "audit-tracking":
         audit_cmd(a.dry_run)
     elif a.cmd == "map3-report":
@@ -159,17 +165,21 @@ def slate_cmd(platforms, sims, log_picks, st):
                                    "+".join(map(str, slate.loc[i, "maps"])), slate.loc[i, "side"], slate.loc[i, "line"]))
                           for i in s.leg_ids]
                 store.log_slip(s.platform, s.play, leg_db, s.p_all, s.ev, s.stake, s.hit_dist, con)
+    from .tracking.supabase_sync import maybe_sync_to_supabase
+    maybe_sync_to_supabase()
 
 
 def grade_cmd():
     from .inference.predict import Predictor
     from .scraper.bo3_history import HIST_PATH
     from .tracking import store
+    from .tracking.supabase_sync import maybe_sync_to_supabase
     hist = pd.read_csv(HIST_PATH)
     pr = Predictor(hist)
     n = store.grade(pr.hist, pr.resolve_player)
     summ, _, _ = store.performance()
     print(f"graded {n} picks; performance: {summ}")
+    maybe_sync_to_supabase()
 
 
 def regrade_cmd(dry_run=False):
