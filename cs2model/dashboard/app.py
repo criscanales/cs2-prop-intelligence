@@ -429,7 +429,7 @@ def load_logos():
     f = HDATA / "team_logos.json"
     if not f.exists():
         team_logos()
-    return {int(k): v for k, v in json.loads(f.read_text()).items()} if f.exists() else {}
+    return {int(k): v for k, v in json.loads(f.read_text()).items() if str(k).isdigit()} if f.exists() else {}
 
 
 def start_pricing(pred):
@@ -584,7 +584,7 @@ def load_photos():
     f = HDATA / "player_photos.json"
     if not f.exists() or f.stat().st_size < 3:
         player_photos()
-    return {int(k): v for k, v in json.loads(f.read_text()).items()} if f.exists() else {}
+    return {int(k): v for k, v in json.loads(f.read_text()).items() if str(k).isdigit()} if f.exists() else {}
 
 
 PHOTOS = load_photos()
