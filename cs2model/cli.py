@@ -192,6 +192,7 @@ def grade_cmd():
     from .inference.predict import Predictor
     from .scraper.bo3_history import HIST_PATH
     from .tracking import store
+    from .tracking.discord_alerts import maybe_notify_discord_results
     from .tracking.supabase_sync import maybe_sync_to_supabase
     hist = pd.read_csv(HIST_PATH)
     pr = Predictor(hist)
@@ -199,6 +200,7 @@ def grade_cmd():
     summ, _, _ = store.performance()
     print(f"graded {n} picks; performance: {summ}")
     maybe_sync_to_supabase(sync_slate=False)
+    maybe_notify_discord_results()
 
 
 def regrade_cmd(dry_run=False):

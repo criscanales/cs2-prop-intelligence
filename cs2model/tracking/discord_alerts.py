@@ -18,11 +18,12 @@ from pathlib import Path
 from typing import Any
 
 from ..scraper.http import ROOT
-from .supabase_sync import MAPS_CSV, _build_player_profiles, _norm_team
+from .supabase_sync import DB_PATH, MAPS_CSV, _build_player_profiles, _norm_team, build_track_record_payload
 
 log = logging.getLogger(__name__)
 
 SENT_PATH = ROOT / "data" / "discord_sent.json"
+RESULTS_SENT_PATH = ROOT / "data" / "discord_results_sent.json"
 DEFAULT_WEB_URL = "https://kprlab-v2.onrender.com"
 _TTL_SECS = 72 * 3600
 _ALLOWED_PREFIXES = (
@@ -41,8 +42,21 @@ def get_webhook_url() -> str | None:
     return url
 
 
+def _utc_match_day(start_time: Any) -> str:
+    s = str(start_time or "").strip()
+    if not s:
+        return ""
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).strftime("%Y-%m-%d")
+    except Exception:
+        return s[:10]
+
+
 def _pick_key(r: dict[str, Any]) -> str:
-    match_day = str(r.get("start_time") or "").strip()[:10]
+    match_day = _utc_match_day(r.get("start_time"))
     return "|".join([
         match_day,
         str(r.get("player") or "").strip().lower(),
@@ -304,4 +318,148 @@ def maybe_notify_discord(ev_df: Any) -> int:
         return notify_new_picks(rows)
     except Exception as exc:
         log.warning("Discord alert failed (non-fatal): %s", exc)
+        return 0
+
+
+def get_results_webhook_url() -> str | None:
+    url = (os.environ.get("DISCORD_RESULTS_WEBHOOK_URL") or "").strip()
+    if not url:
+        return None
+    if not url.startswith(_ALLOWED_PREFIXES):
+        log.warning("DISCORD_RESULTS_WEBHOOK_URL must start with https://discord.com/api/webhooks/; skipping")
+        return None
+    return url
+
+
+def _post_webhook(url: str, payload: dict[str, Any]) -> None:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "KPRLab/2.0 (https://kprlab-v2.onrender.com)",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        resp.read()
+
+
+def notify_graded_results(
+    *,
+    db_path: Path = DB_PATH,
+    sent_path: Path = RESULTS_SENT_PATH,
+    web_url: str | None = None,
+) -> int:
+    """Post newly graded Tier A/B pick results + running verified record to #results."""
+    url = get_results_webhook_url()
+    if not url or not db_path.is_file():
+        return 0
+
+    import sqlite3
+
+    site = (web_url or os.environ.get("KPRLAB_WEB_URL") or DEFAULT_WEB_URL).strip().rstrip("/")
+    icon_url = f"{site}/static/kpr-icon.png"
+    now_iso = datetime.now(timezone.utc).isoformat()
+    tr = build_track_record_payload(db_path=db_path)
+
+    ab = tr.get("tier_ab") or {}
+    ab_w, ab_l = int(ab.get("wins") or 0), int(ab.get("losses") or 0)
+    ab_hr = f"{ab['hit_rate'] * 100:.1f}%" if ab.get("hit_rate") is not None else "—"
+    all_hr = f"{tr['hit_rate'] * 100:.1f}%" if tr.get("hit_rate") is not None else "—"
+    record_line = f"**Tier A/B:** `{ab_w:,}W – {ab_l:,}L` (`{ab_hr}`) · **All Graded:** `{int(tr.get('graded') or 0):,}` (`{all_hr}`)"
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            """SELECT id, source, player, team, opponent, stat, maps, line, side, tier, actual, outcome
+               FROM picks
+               WHERE outcome IN ('win', 'loss', 'push')
+                 AND COALESCE(prematch, '') != 'uncertain'
+                 AND UPPER(COALESCE(tier, '')) IN ('A', 'B')
+               ORDER BY id ASC"""
+        ).fetchall()
+    finally:
+        conn.close()
+
+    all_ids = [int(r["id"]) for r in rows]
+    is_first_run = not sent_path.is_file()
+    if is_first_run:
+        # Baseline run: post a single Verified Track Record summary without spamming historical picks.
+        payload = {
+            "username": "KPR Lab",
+            "avatar_url": icon_url,
+            "embeds": [{
+                "title": "KPR Lab · Verified CS2 Results Log Initialized",
+                "url": site,
+                "description": f"{record_line}\n\nNew graded Tier A/B picks will automatically log here after every match finishes.",
+                "color": 0xE8752A,
+                "footer": {"text": "KPR Lab | Verified Track Record · kprlab-v2.onrender.com", "icon_url": icon_url},
+                "timestamp": now_iso,
+            }],
+        }
+        _post_webhook(url, payload)
+        sent_path.parent.mkdir(parents=True, exist_ok=True)
+        sent_path.write_text(json.dumps({"seen_ids": all_ids}), encoding="utf-8")
+        return 0
+
+    try:
+        seen = set(int(x) for x in json.loads(sent_path.read_text(encoding="utf-8")).get("seen_ids", []))
+    except Exception:
+        seen = set()
+
+    fresh = [dict(r) for r in rows if int(r["id"]) not in seen]
+    if not fresh:
+        return 0
+
+    sent_count = 0
+    for i in range(0, len(fresh), 15):
+        batch = fresh[i : i + 15]
+        bw = sum(1 for r in batch if r["outcome"] == "win")
+        bl = sum(1 for r in batch if r["outcome"] == "loss")
+        bp = sum(1 for r in batch if r["outcome"] == "push")
+        rec_tag = f"{bw}W – {bl}L" + (f" – {bp}P" if bp else "")
+        lines = []
+        for r in batch:
+            badge = "WIN" if r["outcome"] == "win" else ("LOSS" if r["outcome"] == "loss" else "PUSH")
+            stat_lbl = "HS" if "head" in str(r.get("stat") or "").lower() else "Kills"
+            side = str(r.get("side") or "").title()
+            act = r.get("actual")
+            act_s = f"{float(act):g}" if act is not None else "—"
+            lines.append(
+                f"**`{badge}`** · Tier {r.get('tier')} · **{r.get('player')}** {side} {r.get('line')} {stat_lbl} → Actual `{act_s}` ({r.get('team') or ''} vs {r.get('opponent') or ''})"
+            )
+        payload = {
+            "username": "KPR Lab",
+            "avatar_url": icon_url,
+            "embeds": [{
+                "title": f"KPR Lab · Results Log ({rec_tag})",
+                "url": site,
+                "description": "\n".join(lines),
+                "color": 0x22C55E if bw >= bl else 0xEF4444,
+                "fields": [{"name": "Running Verified Record", "value": record_line, "inline": False}],
+                "footer": {"text": "KPR Lab | Verified Track Record · kprlab-v2.onrender.com", "icon_url": icon_url},
+                "timestamp": now_iso,
+            }],
+        }
+        _post_webhook(url, payload)
+        for r in batch:
+            seen.add(int(r["id"]))
+        sent_count += len(batch)
+        sent_path.parent.mkdir(parents=True, exist_ok=True)
+        sent_path.write_text(json.dumps({"seen_ids": sorted(seen)}), encoding="utf-8")
+
+    log.info("Sent Discord results log for %d newly graded Tier A/B picks", sent_count)
+    return sent_count
+
+
+def maybe_notify_discord_results() -> int:
+    """Safe post-grade hook; never raises."""
+    if not get_results_webhook_url():
+        return 0
+    try:
+        return notify_graded_results()
+    except Exception as exc:
+        log.warning("Discord results alert failed (non-fatal): %s", exc)
         return 0

@@ -77,3 +77,64 @@ def test_dedupes_and_formats_pickfinder_embed(tmp_path: Path, monkeypatch):
     # Second run sends 0 duplicates
     assert DA.notify_new_picks(picks, sent_path=sent_path, maps_csv=maps_csv) == 0
     assert len(posted) == 1
+
+
+def test_results_log_baseline_then_new_grades(tmp_path: Path, monkeypatch):
+    import sqlite3
+
+    db_path = tmp_path / "tracking.db"
+    sent_path = tmp_path / "discord_results_sent.json"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """CREATE TABLE picks (
+            id INTEGER PRIMARY KEY, ts TEXT, source TEXT, player TEXT, team TEXT, opponent TEXT,
+            stat TEXT, maps TEXT, line REAL, side TEXT, model_mean REAL, p_side REAL, edge REAL, tier TEXT,
+            start_time TEXT, actual REAL, outcome TEXT, closing_line REAL, prematch TEXT
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE preds (
+            id INTEGER PRIMARY KEY, ts TEXT, player TEXT, team TEXT, opponent TEXT,
+            stat TEXT, maps TEXT, line REAL, p_over REAL, p_under REAL, model_mean REAL,
+            tier TEXT, actual REAL, void INTEGER, start_time TEXT
+        )"""
+    )
+    conn.execute(
+        "INSERT INTO preds VALUES (1,'2026-12-13','oopee','Prestige','NAVI Jr','kills','Maps 1+2',31.5,0.36,0.64,28.5,'B',26,0,'2026-12-13T10:00Z')"
+    )
+    conn.execute(
+        "INSERT INTO picks VALUES (1,'2026-12-13','underdog','oopee','Prestige','NAVI Jr','kills','Maps 1+2',31.5,'under',28.5,0.64,0.14,'B','2026-12-13T10:00Z',26,'win',31.5,'ok')"
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("DISCORD_RESULTS_WEBHOOK_URL", "https://discord.com/api/webhooks/456/def")
+    posted = []
+
+    class _Resp:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return b""
+
+    monkeypatch.setattr(DA.urllib.request, "urlopen", lambda req, timeout=20: (posted.append(json.loads(req.data.decode("utf-8"))), _Resp())[1])
+
+    # Baseline run: posts 1 summary embed, does not spam historical pick #1
+    assert DA.notify_graded_results(db_path=db_path, sent_path=sent_path) == 0
+    assert len(posted) == 1
+    assert "Initialized" in posted[0]["embeds"][0]["title"]
+
+    # New graded pick #2 arrives -> posts 1 Results Log embed
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "INSERT INTO picks VALUES (2,'2026-12-14','underdog','FejtZ','Prestige','NAVI Jr','headshots','Maps 1+2',13.5,'over',15.2,0.63,0.11,'B','2026-12-14T11:40Z',16,'win',13.5,'ok')"
+    )
+    conn.commit()
+    conn.close()
+
+    assert DA.notify_graded_results(db_path=db_path, sent_path=sent_path) == 1
+    assert len(posted) == 2
+    assert "1W – 0L" in posted[1]["embeds"][0]["title"]
+    assert "FejtZ" in posted[1]["embeds"][0]["description"]
+    # Repeat run sends 0 duplicates
+    assert DA.notify_graded_results(db_path=db_path, sent_path=sent_path) == 0
+    assert len(posted) == 2

@@ -42,6 +42,7 @@ META_FILES = (
     "pinnacle_last_good.json",
     "manifest.json",
     "discord_sent.json",
+    "discord_results_sent.json",
 )
 
 
