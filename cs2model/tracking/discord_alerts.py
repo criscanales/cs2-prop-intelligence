@@ -42,7 +42,9 @@ def get_webhook_url() -> str | None:
 
 
 def _pick_key(r: dict[str, Any]) -> str:
+    match_day = str(r.get("start_time") or "").strip()[:10]
     return "|".join([
+        match_day,
         str(r.get("player") or "").strip().lower(),
         str(r.get("opponent") or "").strip().lower(),
         str(r.get("stat") or "").strip().lower(),
@@ -110,13 +112,19 @@ def _format_discord_time(start_time: Any) -> str:
 
 
 def _l10_and_h2h(r: dict[str, Any], prof: dict[str, Any] | None) -> tuple[float | None, float | None, str]:
-    """Return (l10_avg, l10_hit_rate, h2h_text) matching the pick's stat & Maps 1+2 / single-map scope."""
+    """Return (l10_avg, l10_hit_rate, h2h_text) matching the pick's stat & exact map count."""
     if not prof:
         return None, None, "N/A"
     stat = "headshots" if "head" in str(r.get("stat") or "").lower() else "kills"
     maps_lbl = str(r.get("maps_label") or r.get("maps") or "Maps 1+2").lower()
-    is_series = ("1+2" in maps_lbl) or ("1-2" in maps_lbl) or ("2" in maps_lbl and "map 2" not in maps_lbl)
-    log_rows = (prof.get("recent_series") if is_series else prof.get("recent_maps")) or []
+    n_maps = r.get("n_maps")
+    if n_maps == 3 or "1+2+3" in maps_lbl or "1-3" in maps_lbl or "maps 1-3" in maps_lbl:
+        return None, None, "N/A"
+    is_two_map = (n_maps == 2) or ("1+2" in maps_lbl) or ("1-2" in maps_lbl)
+    is_single_map = (n_maps == 1) or bool(re.search(r"\bmap\s*[123]\b", maps_lbl))
+    if not (is_two_map or is_single_map):
+        return None, None, "N/A"
+    log_rows = (prof.get("recent_series") if is_two_map else prof.get("recent_maps")) or []
     vals = [float(x[stat]) for x in log_rows[:10] if x.get(stat) is not None]
 
     line = r.get("line")
@@ -264,24 +272,27 @@ def notify_new_picks(
         return 0
 
     profiles = _build_player_profiles(fresh, maps_csv=maps_csv) if maps_csv.is_file() else {}
-    payload = build_discord_payload(fresh, web_url=web_url, profiles=profiles)
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "User-Agent": "KPRLab/2.0 (https://kprlab-v2.onrender.com)",
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        resp.read()
-
-    for r in fresh:
-        sent[_pick_key(r)] = now
-    _save_sent(sent_path, sent)
-    log.info("Sent Discord alert for %d new +EV CS2 picks", len(fresh))
-    return len(fresh)
+    sent_count = 0
+    for i in range(0, len(fresh), 10):
+        batch = fresh[i : i + 10]
+        payload = build_discord_payload(batch, web_url=web_url, profiles=profiles)
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "KPRLab/2.0 (https://kprlab-v2.onrender.com)",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            resp.read()
+        for r in batch:
+            sent[_pick_key(r)] = now
+        sent_count += len(batch)
+        _save_sent(sent_path, sent)
+    log.info("Sent Discord alert for %d new +EV CS2 picks", sent_count)
+    return sent_count
 
 
 def maybe_notify_discord(ev_df: Any) -> int:
