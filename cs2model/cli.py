@@ -151,7 +151,7 @@ def slate_cmd(platforms, sims, log_picks, st):
     print(f"{res['n_lines']} lines, {res['n_books']} matches with odds, {len(res['unmatched'])} unmatched")
     if slate.empty:
         from .tracking.supabase_sync import maybe_sync_to_supabase
-        maybe_sync_to_supabase()
+        maybe_sync_to_supabase(empty_slate=True)
         return
     payouts = load_yaml("payouts.yaml")
     pd.set_option("display.width", 220)

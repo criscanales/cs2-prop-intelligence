@@ -691,6 +691,7 @@ def sync_to_supabase(
     maps_csv: Path = MAPS_CSV,
     sync_slate: bool = True,
     sync_track_record: bool = True,
+    empty_slate: bool = False,
 ) -> bool:
     """Push latest CS2 slate and/or verified track record to Supabase Postgres.
 
@@ -701,7 +702,13 @@ def sync_to_supabase(
         return False
 
     updates: list[tuple[str, dict[str, Any]]] = []
-    slate = build_slate_payload(out_dir=out_dir, db_path=db_path, maps_csv=maps_csv) if sync_slate else None
+    if sync_slate:
+        if empty_slate:
+            slate = {"file": None, "lines": [], "profiles": {}, "peek": _load_tier3_peek(db_path)}
+        else:
+            slate = build_slate_payload(out_dir=out_dir, db_path=db_path, maps_csv=maps_csv)
+    else:
+        slate = None
     track = build_track_record_payload(db_path=db_path) if sync_track_record else None
     if slate is not None:
         updates.append(("slate", slate))
@@ -741,12 +748,21 @@ def sync_to_supabase(
     return True
 
 
-def maybe_sync_to_supabase(*, sync_slate: bool = True, sync_track_record: bool = True) -> bool:
+def maybe_sync_to_supabase(
+    *,
+    sync_slate: bool = True,
+    sync_track_record: bool = True,
+    empty_slate: bool = False,
+) -> bool:
     """Safe post-run hook for CLI slate/grade commands; never raises."""
     if not get_database_url():
         return False
     try:
-        return sync_to_supabase(sync_slate=sync_slate, sync_track_record=sync_track_record)
+        return sync_to_supabase(
+            sync_slate=sync_slate,
+            sync_track_record=sync_track_record,
+            empty_slate=empty_slate,
+        )
     except Exception as exc:
         log.warning("Supabase web sync failed (non-fatal): %s", exc)
         return False
