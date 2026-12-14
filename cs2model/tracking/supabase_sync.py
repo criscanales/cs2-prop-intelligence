@@ -237,12 +237,21 @@ def _populate_liquipedia_assets(lines: list[dict[str, Any]]) -> int:
     return added
 
 
+def _norm_team(name: str) -> str:
+    s = (name or "").strip().lower()
+    s = s.replace("natus vincere", "navi")
+    for suf in (" esports", " esport", " gaming", " club", " team", " cs2"):
+        if s.endswith(suf):
+            s = s[: -len(suf)].strip()
+    return s
+
+
 def _build_player_profiles(lines: list[dict[str, Any]], maps_csv: Path = MAPS_CSV) -> dict[str, Any]:
     if not lines or not maps_csv.exists():
         return {}
     wanted_players = {(r.get("player") or "").strip().lower() for r in lines if r.get("player")}
     wanted_teams = {
-        t.strip().lower()
+        _norm_team(t)
         for r in lines
         for t in (r.get("team") or "", r.get("opponent") or "")
         if t
@@ -256,7 +265,7 @@ def _build_player_profiles(lines: list[dict[str, Any]], maps_csv: Path = MAPS_CS
             reader = csv.DictReader(f)
             for row in reader:
                 pl = (row.get("player") or "").strip().lower()
-                tm = (row.get("team") or "").strip().lower()
+                tm = _norm_team(row.get("team") or "")
                 mname = (row.get("map_name") or "").replace("de_", "").strip().title()
                 gid = row.get("game_id") or f"{row.get('date')}|{row.get('match_id')}|{mname}"
                 if tm in wanted_teams and mname and gid not in team_seen_games[tm]:
@@ -291,8 +300,8 @@ def _build_player_profiles(lines: list[dict[str, Any]], maps_csv: Path = MAPS_CS
         if not pl or pl in profiles:
             continue
         rows = sorted(player_rows.get(pl, []), key=lambda x: x["date"], reverse=True)
-        tm = (rline.get("team") or "").strip().lower()
-        opp = (rline.get("opponent") or "").strip().lower()
+        tm = _norm_team(rline.get("team") or "")
+        opp = _norm_team(rline.get("opponent") or "")
 
         by_map: dict[str, list[dict[str, Any]]] = defaultdict(list)
         by_opp: dict[str, list[dict[str, Any]]] = defaultdict(list)
