@@ -328,13 +328,19 @@ def _populate_bo3_assets(lines: list[dict[str, Any]], maps_csv: Path = MAPS_CSV)
 
 def _lookup_upcoming_event_types(
     lines: list[dict[str, Any]], maps_csv: Path = MAPS_CSV
-) -> dict[int, str]:
-    """Return {team_id -> 'lan' | 'online'} for teams with upcoming/current bo3.gg matches."""
+) -> tuple[dict[frozenset[int], str], dict[int, str]]:
+    """Return (pair_events, unambiguous_team_events) for upcoming/current bo3.gg matches.
+
+    ``pair_events`` maps ``frozenset({team1_id, team2_id})`` -> ``'lan' | 'online'``
+    (only when every upcoming fixture between those two teams shares the same event type).
+    ``unambiguous_team_events`` maps ``team_id`` -> ``'lan' | 'online'`` only when all
+    upcoming fixtures for that team share a single event type.
+    """
     if not lines:
-        return {}
+        return {}, {}
     team_ids, _ = _extract_bo3_ids(lines, maps_csv)
     if not team_ids:
-        return {}
+        return {}, {}
     wanted_tids = set(team_ids.values())
     try:
         d = fetch_json(
@@ -344,20 +350,22 @@ def _lookup_upcoming_event_types(
         )
     except Exception as exc:
         log.debug("bo3.gg upcoming match lookup skipped: %s", exc)
-        return {}
+        return {}, {}
 
-    team_to_trn: dict[int, int] = {}
+    matches: list[tuple[int | None, int | None, int]] = []
+    trn_ids: set[int] = set()
     for m in (d.get("results") or []):
         trn_id = m.get("tournament_id")
         if not trn_id:
             continue
-        for k in ("team1_id", "team2_id"):
-            tid = m.get(k)
-            if tid in wanted_tids:
-                team_to_trn[int(tid)] = int(trn_id)
+        t1 = int(m["team1_id"]) if m.get("team1_id") is not None else None
+        t2 = int(m["team2_id"]) if m.get("team2_id") is not None else None
+        if t1 in wanted_tids or t2 in wanted_tids:
+            matches.append((t1, t2, int(trn_id)))
+            trn_ids.add(int(trn_id))
 
     trn_event: dict[int, str] = {}
-    for trn_id in sorted(set(team_to_trn.values()))[:25]:
+    for trn_id in sorted(trn_ids)[:25]:
         try:
             td = fetch_json(
                 "https://api.bo3.gg/api/v1/tournaments",
@@ -371,7 +379,22 @@ def _lookup_upcoming_event_types(
         except Exception:
             pass
 
-    return {tid: trn_event[trn_id] for tid, trn_id in team_to_trn.items() if trn_id in trn_event}
+    pair_sets: dict[frozenset[int], set[str]] = defaultdict(set)
+    team_sets: dict[int, set[str]] = defaultdict(set)
+    for t1, t2, trn_id in matches:
+        ev = trn_event.get(trn_id)
+        if not ev:
+            continue
+        if t1 is not None and t2 is not None:
+            pair_sets[frozenset((t1, t2))].add(ev)
+        if t1 in wanted_tids:
+            team_sets[t1].add(ev)
+        if t2 in wanted_tids:
+            team_sets[t2].add(ev)
+
+    pair_events = {k: next(iter(v)) for k, v in pair_sets.items() if len(v) == 1}
+    team_events = {k: next(iter(v)) for k, v in team_sets.items() if len(v) == 1}
+    return pair_events, team_events
 
 
 def _norm_team(name: str) -> str:
@@ -602,7 +625,7 @@ def build_slate_payload(out_dir: Path = OUT_DIR, db_path: Path = DB_PATH, maps_c
     _populate_bo3_assets(items, maps_csv)
     _populate_liquipedia_assets(items)
     team_ids, _ = _extract_bo3_ids(items, maps_csv)
-    upcoming_events = _lookup_upcoming_event_types(items, maps_csv)
+    pair_events, team_events = _lookup_upcoming_event_types(items, maps_csv)
     logos = _load_json_dict(LOGOS_JSON)
     photos = _load_json_dict(PHOTOS_JSON)
     roles_map = _load_json_dict(ROLES_JSON)
@@ -652,8 +675,9 @@ def build_slate_payload(out_dir: Path = OUT_DIR, db_path: Path = DB_PATH, maps_c
             "start_time": p.get("start_time") or "",
             "event_type": (
                 p.get("event_type")
-                or upcoming_events.get(team_ids.get(_norm_team(tname), -1))
-                or upcoming_events.get(team_ids.get(_norm_team(oname), -1))
+                or pair_events.get(frozenset((team_ids.get(_norm_team(tname), -1), team_ids.get(_norm_team(oname), -2))))
+                or team_events.get(team_ids.get(_norm_team(tname), -1))
+                or team_events.get(team_ids.get(_norm_team(oname), -1))
                 or ""
             ),
         })

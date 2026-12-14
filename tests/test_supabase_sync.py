@@ -163,9 +163,15 @@ def test_bo3_media_and_lan_online_profiles(tmp_path: Path, monkeypatch):
         if "/api/v1/players/fear" in url:
             return {"nickname": "fEAR", "image_url": "https://files.bo3.gg/uploads/player/501/fear.webp"}
         if "/api/v1/matches" in url:
-            return {"results": [{"team1_id": 101, "team2_id": 202, "tournament_id": 9001}]}
+            return {
+                "results": [
+                    {"team1_id": 101, "team2_id": 202, "tournament_id": 9001},
+                    {"team1_id": 101, "team2_id": 303, "tournament_id": 9002},
+                ]
+            }
         if "/api/v1/tournaments" in url:
-            return {"results": [{"id": 9001, "event_type": "lan"}]}
+            trn_id = int(params["filter[tournaments.id][eq]"])
+            return {"results": [{"id": trn_id, "event_type": "lan" if trn_id == 9001 else "online"}]}
         return {"results": []}
 
     monkeypatch.setattr(S, "fetch_json", fake_fetch)
