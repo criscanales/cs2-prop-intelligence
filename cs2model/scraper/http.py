@@ -158,7 +158,7 @@ def cached_at(url, *, params=None, method="GET", body=None):
 class _StdlibResp:
     def __init__(self, status_code: int, headers: dict, body: bytes):
         self.status_code = status_code
-        self.headers = headers
+        self.headers = requests.structures.CaseInsensitiveDict(headers)
         self._body = body
 
     def json(self):
