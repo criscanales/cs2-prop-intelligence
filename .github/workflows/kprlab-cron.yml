@@ -1,0 +1,51 @@
+name: KPR Lab 24/7 CS2 Cron
+
+on:
+  schedule:
+    # Run every 30 minutes 24/7 (free unlimited minutes on public repo)
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: kprlab-cron
+  cancel-in-progress: false
+
+jobs:
+  refresh-and-sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      SUPABASE_BUCKET: ${{ secrets.SUPABASE_BUCKET || 'kprlab-state' }}
+    steps:
+      - name: Checkout cs2-prop-intelligence
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt "psycopg[binary]>=3.1"
+
+      - name: Pull state from Supabase Storage
+        run: python -m cs2model.cli cloud-pull
+
+      - name: Crawl recent finished CS2 maps (last 3 days)
+        run: python -m cs2model.cli crawl --days 3
+
+      - name: Grade finished picks and sync track record
+        run: python -m cs2model.cli grade
+
+      - name: Fetch live PrizePicks & Underdog lines and sync slate
+        run: python -m cs2model.cli slate --log-picks
+
+      - name: Push updated state back to Supabase Storage
+        if: always()
+        run: python -m cs2model.cli cloud-push --skip-models
