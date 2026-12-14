@@ -23,6 +23,10 @@ def main(argv=None):
     s.add_argument("--log-picks", action="store_true", help="record +EV picks and best slips in tracking.db")
     sub.add_parser("grade", help="grade logged picks/slips against bo3 results")
     sub.add_parser("sync-web", help="push latest slate and tracking.db summary to Supabase for the web app")
+    cpull = sub.add_parser("cloud-pull", help="download tracking.db, player_maps.csv, models, and metadata from Supabase Storage")
+    cpull.add_argument("--skip-models", action="store_true", help="skip downloading models.tar.gz")
+    cpush = sub.add_parser("cloud-push", help="upload tracking.db, player_maps.csv, models, and metadata to Supabase Storage")
+    cpush.add_argument("--skip-models", action="store_true", help="skip uploading models.tar.gz")
     rg = sub.add_parser("regrade", help="re-check settled picks/preds against bo3 results and fix wrong settlements")
     rg.add_argument("--dry-run", action="store_true")
     au = sub.add_parser("audit-tracking", help="exclude post-start and rescheduled-duplicate records from reports (append-only)")
@@ -80,6 +84,16 @@ def main(argv=None):
         if not sync_to_supabase():
             raise SystemExit("DATABASE_URL is not set to a postgres:// or postgresql:// URI")
         print("synced KPR Lab web snapshot to Supabase")
+    elif a.cmd == "cloud-pull":
+        from .tracking.storage_sync import pull_state
+        if not pull_state(include_models=not a.skip_models):
+            raise SystemExit("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set")
+        print("pulled KPR Lab state from Supabase Storage")
+    elif a.cmd == "cloud-push":
+        from .tracking.storage_sync import push_state
+        if not push_state(include_models=not a.skip_models):
+            raise SystemExit("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set")
+        print("pushed KPR Lab state to Supabase Storage")
     elif a.cmd == "audit-tracking":
         audit_cmd(a.dry_run)
     elif a.cmd == "map3-report":
