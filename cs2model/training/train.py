@@ -127,11 +127,11 @@ def series_pairs(df):
     return piv[1].astype(int).values, piv[2].astype(int).values
 
 
-def fit_market_calibrators(db_path=None, min_rows: int = 200):
-    """Fit second-stage Platt calibrators on real graded sportsbook lines in tracking.db.
+def fit_market_calibrators(db_path=None, min_rows: int = 200, base_calibrators: dict | None = None):
+    """Fit Platt calibrators on real graded sportsbook lines in tracking.db.
 
     Validates chronologically (50/50 split by start_time) and only activates a stat's calibrator when
-    both out-of-sample Brier score and log-loss strictly improve over the synthetic-line probabilities.
+    both out-of-sample Brier score and log-loss strictly improve over the baseline calibrator it replaces.
     """
     import sqlite3
     from sklearn.metrics import brier_score_loss, log_loss
@@ -182,11 +182,20 @@ def fit_market_calibrators(db_path=None, min_rows: int = 200):
         mid = len(g) // 2
         tr, te = g.iloc[:mid], g.iloc[mid:]
         p_raw = np.clip(te["p_in"].values, 1e-4, 1 - 1e-4)
+        if base_calibrators:
+            p_base = np.empty(len(te), dtype=float)
+            is_single = te["maps"].astype(str).str.strip().isin({"1", "2", "3", "(1,)", "(2,)", "(3,)"}).values
+            for i, (pr, single) in enumerate(zip(p_raw, is_single)):
+                bc = base_calibrators.get(f"{st}_{'map' if single else 'series'}")
+                p_base[i] = float(bc.predict([pr])[0]) if bc is not None else pr
+            p_base = np.clip(p_base, 1e-4, 1 - 1e-4)
+        else:
+            p_base = p_raw
         y_te = te["y_over"].values
         cal_val = Platt().fit(tr["p_in"].values, tr["y_over"].values)
         p_cal = np.clip(cal_val.predict(te["p_in"].values), 1e-4, 1 - 1e-4)
-        b_raw, b_cal = float(brier_score_loss(y_te, p_raw)), float(brier_score_loss(y_te, p_cal))
-        l_raw, l_cal = float(log_loss(y_te, p_raw)), float(log_loss(y_te, p_cal))
+        b_raw, b_cal = float(brier_score_loss(y_te, p_base)), float(brier_score_loss(y_te, p_cal))
+        l_raw, l_cal = float(log_loss(y_te, p_base)), float(log_loss(y_te, p_cal))
         ok = bool(b_cal < b_raw and l_cal < l_raw and cal_val.to_params()["coef"] > 0.05)
         summary["validated"][st] = ok
         entry = {
@@ -332,7 +341,7 @@ def train(hist=None, out_dir=None, quick_start=False):
     art["tier3"] = tier3.summary(report["tier3"])
     log.info("tier-3 calibration validated: %s", art["tier3"]["validated"])
 
-    mkt_cal, report["market_cal"] = fit_market_calibrators()
+    mkt_cal, report["market_cal"] = fit_market_calibrators(base_calibrators=calibrators)
     calibrators.update(mkt_cal)
     art["market_cal"] = report["market_cal"]
     log.info("market real-line calibration validated: %s", art["market_cal"]["validated"])
