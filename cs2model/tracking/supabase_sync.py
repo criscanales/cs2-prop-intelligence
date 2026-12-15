@@ -19,7 +19,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from ..scraper.http import ROOT
+from ..scraper.http import ROOT, fetch_json
 
 log = logging.getLogger(__name__)
 
@@ -237,6 +237,166 @@ def _populate_liquipedia_assets(lines: list[dict[str, Any]]) -> int:
     return added
 
 
+def _extract_bo3_ids(
+    lines: list[dict[str, Any]], maps_csv: Path = MAPS_CSV
+) -> tuple[dict[str, int], dict[str, str]]:
+    """Return (team_norm -> team_id, player_lower -> player_slug) for entities on the slate."""
+    if not lines or not maps_csv.exists():
+        return {}, {}
+    wanted_teams = {
+        _norm_team(t)
+        for r in lines
+        for t in (r.get("team") or "", r.get("opponent") or "")
+        if t
+    }
+    wanted_players = {(r.get("player") or "").strip().lower() for r in lines if r.get("player")}
+    team_ids: dict[str, int] = {}
+    player_slugs: dict[str, str] = {}
+    try:
+        with maps_csv.open("r", encoding="utf-8", errors="ignore", newline="") as f:
+            for row in csv.DictReader(f):
+                tm = _norm_team(row.get("team") or "")
+                if tm in wanted_teams and row.get("team_id"):
+                    try:
+                        team_ids[tm] = int(float(row["team_id"]))
+                    except Exception:
+                        pass
+                pl = (row.get("player") or "").strip().lower()
+                if pl in wanted_players and row.get("player_slug"):
+                    player_slugs[pl] = str(row["player_slug"]).strip()
+    except Exception:
+        pass
+    return team_ids, player_slugs
+
+
+def _populate_bo3_assets(lines: list[dict[str, Any]], maps_csv: Path = MAPS_CSV) -> int:
+    """Fetch missing team logos and player portraits directly from bo3.gg's open API."""
+    logos = _load_json_dict(LOGOS_JSON)
+    photos = _load_json_dict(PHOTOS_JSON)
+
+    missing_teams = sorted({
+        t for r in lines for t in (r.get("team") or "", r.get("opponent") or "")
+        if t and t.lower() not in logos
+    })
+    missing_players = sorted({
+        p for r in lines for p in (r.get("player") or "",)
+        if p and p.lower() not in photos
+    })
+    if not missing_teams and not missing_players:
+        return 0
+
+    team_ids, player_slugs = _extract_bo3_ids(lines, maps_csv)
+    added = 0
+
+    for t in missing_teams[:40]:
+        tid = team_ids.get(_norm_team(t))
+        if not tid:
+            continue
+        try:
+            d = fetch_json(
+                "https://api.bo3.gg/api/v1/teams",
+                params={"filter[teams.id][eq]": str(tid), "page[size]": 2},
+                ttl=86400,
+            )
+            for item in (d.get("results") or []):
+                if item.get("id") == tid and item.get("image_url"):
+                    logos[t.lower()] = str(item["image_url"])
+                    added += 1
+                    break
+        except Exception as exc:
+            log.debug("bo3.gg team logo lookup skipped for %s: %s", t, exc)
+
+    for p in missing_players[:40]:
+        slug = player_slugs.get(p.lower())
+        if not slug:
+            continue
+        try:
+            d = fetch_json(f"https://api.bo3.gg/api/v1/players/{urllib.parse.quote(slug)}", ttl=86400)
+            img = d.get("image_url") if isinstance(d, dict) else None
+            if img:
+                photos[p.lower()] = str(img)
+                added += 1
+        except Exception as exc:
+            log.debug("bo3.gg player portrait lookup skipped for %s: %s", p, exc)
+
+    if added:
+        LOGOS_JSON.parent.mkdir(parents=True, exist_ok=True)
+        LOGOS_JSON.write_text(json.dumps(logos, indent=2), encoding="utf-8")
+        PHOTOS_JSON.write_text(json.dumps(photos, indent=2), encoding="utf-8")
+    return added
+
+
+def _lookup_upcoming_event_types(
+    lines: list[dict[str, Any]], maps_csv: Path = MAPS_CSV
+) -> tuple[dict[frozenset[int], str], dict[int, str]]:
+    """Return (pair_events, unambiguous_team_events) for upcoming/current bo3.gg matches.
+
+    ``pair_events`` maps ``frozenset({team1_id, team2_id})`` -> ``'lan' | 'online'``
+    (only when every upcoming fixture between those two teams shares the same event type).
+    ``unambiguous_team_events`` maps ``team_id`` -> ``'lan' | 'online'`` only when all
+    upcoming fixtures for that team share a single event type.
+    """
+    if not lines:
+        return {}, {}
+    team_ids, _ = _extract_bo3_ids(lines, maps_csv)
+    if not team_ids:
+        return {}, {}
+    wanted_tids = set(team_ids.values())
+    try:
+        d = fetch_json(
+            "https://api.bo3.gg/api/v1/matches",
+            params={"filter[matches.status][in]": "upcoming,current", "page[size]": 60},
+            ttl=300,
+        )
+    except Exception as exc:
+        log.debug("bo3.gg upcoming match lookup skipped: %s", exc)
+        return {}, {}
+
+    matches: list[tuple[int | None, int | None, int]] = []
+    trn_ids: set[int] = set()
+    for m in (d.get("results") or []):
+        trn_id = m.get("tournament_id")
+        if not trn_id:
+            continue
+        t1 = int(m["team1_id"]) if m.get("team1_id") is not None else None
+        t2 = int(m["team2_id"]) if m.get("team2_id") is not None else None
+        if t1 in wanted_tids or t2 in wanted_tids:
+            matches.append((t1, t2, int(trn_id)))
+            trn_ids.add(int(trn_id))
+
+    trn_event: dict[int, str] = {}
+    for trn_id in sorted(trn_ids)[:25]:
+        try:
+            td = fetch_json(
+                "https://api.bo3.gg/api/v1/tournaments",
+                params={"filter[tournaments.id][eq]": str(trn_id)},
+                ttl=3600,
+            )
+            tr = (td.get("results") or [{}])[0]
+            ev = str(tr.get("event_type") or "").strip().lower()
+            if ev in ("lan", "online"):
+                trn_event[trn_id] = ev
+        except Exception:
+            pass
+
+    pair_sets: dict[frozenset[int], set[str]] = defaultdict(set)
+    team_sets: dict[int, set[str]] = defaultdict(set)
+    for t1, t2, trn_id in matches:
+        ev = trn_event.get(trn_id)
+        if not ev:
+            continue
+        if t1 is not None and t2 is not None:
+            pair_sets[frozenset((t1, t2))].add(ev)
+        if t1 in wanted_tids:
+            team_sets[t1].add(ev)
+        if t2 in wanted_tids:
+            team_sets[t2].add(ev)
+
+    pair_events = {k: next(iter(v)) for k, v in pair_sets.items() if len(v) == 1}
+    team_events = {k: next(iter(v)) for k, v in team_sets.items() if len(v) == 1}
+    return pair_events, team_events
+
+
 def _norm_team(name: str) -> str:
     s = (name or "").strip().lower()
     s = s.replace("natus vincere", "navi")
@@ -290,6 +450,7 @@ def _build_player_profiles(lines: list[dict[str, Any]], maps_csv: Path = MAPS_CS
                         "kast": _flt(row.get("kast")),
                         "rating": _flt(row.get("rating")),
                         "adr": _flt(row.get("adr")),
+                        "event_type": (row.get("event_type") or "").strip().lower(),
                     })
     except Exception:
         return {}
@@ -354,6 +515,7 @@ def _build_player_profiles(lines: list[dict[str, Any]], maps_csv: Path = MAPS_CS
                 "adr": round(r["adr"], 1) if r["adr"] is not None else None,
                 "kpr": kpr,
                 "rating": round(r["rating"], 2) if r["rating"] is not None else None,
+                "event_type": r.get("event_type") or "",
             })
 
         by_match: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -388,6 +550,7 @@ def _build_player_profiles(lines: list[dict[str, Any]], maps_csv: Path = MAPS_CS
                 "blowout": any(x["rounds"] is not None and x["rounds"] <= 18 for x in m12),
                 "adr": round(sum(adrs) / len(adrs), 1) if adrs else None,
                 "kpr": round(tot_k / tot_r, 2) if tot_k is not None and tot_r > 0 else None,
+                "event_type": m12[0].get("event_type") or "",
             })
         recent_series.sort(key=lambda x: x["date"], reverse=True)
 
@@ -395,6 +558,8 @@ def _build_player_profiles(lines: list[dict[str, Any]], maps_csv: Path = MAPS_CS
             "l5": _summarize_rows(rows[:5]),
             "l10": _summarize_rows(rows[:10]),
             "career": _summarize_rows(rows),
+            "lan": _summarize_rows([r for r in rows if r.get("event_type") == "lan"]),
+            "online": _summarize_rows([r for r in rows if r.get("event_type") == "online"]),
             "map_pool": map_pool,
             "recent_maps": recent_maps,
             "recent_series": recent_series[:20],
@@ -441,6 +606,7 @@ def _load_tier3_peek(db_path: Path = DB_PATH) -> list[dict[str, Any]]:
                 "model_mean": r["model_mean"],
                 "p_win": round(pw, 4),
                 "raw_edge": round(pw - 0.542, 4),
+                "start_time": r["start_time"] or "",
                 "reason": "Tier-3 / thin Tier-1-2 map history",
             })
         return out
@@ -456,7 +622,10 @@ def build_slate_payload(out_dir: Path = OUT_DIR, db_path: Path = DB_PATH, maps_c
     raw = json.loads(latest.read_text(encoding="utf-8"))
     items = raw if isinstance(raw, list) else raw.get("picks", raw.get("lines", []))
 
+    _populate_bo3_assets(items, maps_csv)
     _populate_liquipedia_assets(items)
+    team_ids, _ = _extract_bo3_ids(items, maps_csv)
+    pair_events, team_events = _lookup_upcoming_event_types(items, maps_csv)
     logos = _load_json_dict(LOGOS_JSON)
     photos = _load_json_dict(PHOTOS_JSON)
     roles_map = _load_json_dict(ROLES_JSON)
@@ -504,6 +673,13 @@ def build_slate_payload(out_dir: Path = OUT_DIR, db_path: Path = DB_PATH, maps_c
             "flags": p.get("flags") or "",
             "reason": p.get("reason") or "",
             "start_time": p.get("start_time") or "",
+            "event_type": (
+                p.get("event_type")
+                or pair_events.get(frozenset((team_ids.get(_norm_team(tname), -1), team_ids.get(_norm_team(oname), -2))))
+                or team_events.get(team_ids.get(_norm_team(tname), -1))
+                or team_events.get(team_ids.get(_norm_team(oname), -1))
+                or ""
+            ),
         })
     out.sort(key=lambda r: float(r.get("edge") or -999), reverse=True)
 

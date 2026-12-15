@@ -116,3 +116,78 @@ def test_build_track_record_payload(tmp_path: Path):
     assert tr["picks_wins"] == 1
     assert tr["picks_losses"] == 1
     assert len(tr["recent"]) == 2
+
+
+def test_bo3_media_and_lan_online_profiles(tmp_path: Path, monkeypatch):
+    maps_csv = tmp_path / "player_maps.csv"
+    maps_csv.write_text(
+        "\n".join([
+            "date,match_id,game_id,map_number,map_name,team_id,team,opponent,player_id,player,player_slug,won,rounds,team_rounds,opp_rounds,kills,deaths,assists,headshots,kast,rating,adr,event_type",
+            "2026-12-10,m1,g1,1,de_mirage,101,Fnatic,NAVI,501,fear,fear,1,22,13,9,18,12,4,9,75,1.2,85,lan",
+            "2026-12-10,m1,g2,2,de_inferno,101,Fnatic,NAVI,501,fear,fear,1,20,13,7,16,10,3,8,78,1.25,88,lan",
+            "2026-12-08,m2,g3,1,de_nuke,101,Fnatic,G2,501,fear,fear,0,24,11,13,14,17,2,6,65,0.9,70,online",
+            "2026-12-08,m2,g4,2,de_ancient,101,Fnatic,G2,501,fear,fear,0,18,5,13,10,15,1,4,55,0.75,60,online",
+            "2026-12-10,m1,g1,1,de_mirage,202,NAVI,Fnatic,502,b1t,b1t,0,22,9,13,15,16,3,10,70,1.0,75,lan",
+        ]),
+        encoding="utf-8",
+    )
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    picks = [{
+        "source": "prizepicks",
+        "player": "fear",
+        "team": "Fnatic",
+        "opponent": "NAVI",
+        "stat": "kills",
+        "maps_label": "Maps 1+2",
+        "line": 30.5,
+        "side": "over",
+        "p_over": 0.62,
+        "edge": 0.08,
+        "ev": 0.14,
+        "tier": "A",
+        "start_time": "2026-12-14T20:00:00Z",
+    }]
+    (out_dir / "picks_20261214_1200.json").write_text(json.dumps(picks), encoding="utf-8")
+
+    monkeypatch.setattr(S, "LOGOS_JSON", tmp_path / "logos.json")
+    monkeypatch.setattr(S, "PHOTOS_JSON", tmp_path / "photos.json")
+    monkeypatch.setattr(S, "ROLES_JSON", tmp_path / "roles.json")
+    monkeypatch.setattr(S, "_populate_liquipedia_assets", lambda lines: 0)
+
+    def fake_fetch(url: str, params=None, ttl=0):
+        if "/api/v1/teams" in url:
+            tid = int(params["filter[teams.id][eq]"])
+            return {"results": [{"id": tid, "image_url": f"https://files.bo3.gg/uploads/team/{tid}/logo.webp"}]}
+        if "/api/v1/players/fear" in url:
+            return {"nickname": "fEAR", "image_url": "https://files.bo3.gg/uploads/player/501/fear.webp"}
+        if "/api/v1/matches" in url:
+            return {
+                "results": [
+                    {"team1_id": 101, "team2_id": 202, "tournament_id": 9001},
+                    {"team1_id": 101, "team2_id": 303, "tournament_id": 9002},
+                ]
+            }
+        if "/api/v1/tournaments" in url:
+            trn_id = int(params["filter[tournaments.id][eq]"])
+            return {"results": [{"id": trn_id, "event_type": "lan" if trn_id == 9001 else "online"}]}
+        return {"results": []}
+
+    monkeypatch.setattr(S, "fetch_json", fake_fetch)
+
+    payload = S.build_slate_payload(out_dir=out_dir, db_path=tmp_path / "missing.db", maps_csv=maps_csv)
+    row = payload["lines"][0]
+    assert row["team_logo"] == "https://files.bo3.gg/uploads/team/101/logo.webp"
+    assert row["opp_logo"] == "https://files.bo3.gg/uploads/team/202/logo.webp"
+    assert row["player_photo"] == "https://files.bo3.gg/uploads/player/501/fear.webp"
+    assert row["event_type"] == "lan"
+
+    prof = payload["profiles"]["fear"]
+    assert prof["lan"]["maps"] == 2
+    assert prof["online"]["maps"] == 2
+    assert prof["recent_maps"][0]["event_type"] == "lan"
+    assert prof["recent_maps"][2]["event_type"] == "online"
+    assert prof["recent_series"][0]["event_type"] == "lan"
+    assert prof["recent_series"][1]["event_type"] == "online"
+
