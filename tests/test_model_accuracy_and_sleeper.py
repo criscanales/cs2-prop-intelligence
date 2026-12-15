@@ -169,6 +169,19 @@ def test_fetch_sleeper_map_and_slate_payload(tmp_path: Path, monkeypatch):
     # Unmatched opponent across two known fixtures returns None instead of wrong match
     assert L.match_sleeper_line(smap, "Rainwaker", "kills", (1,), opponent="OtherTeam") is None
 
+    # Exact match beats earlier partial match (NAVI vs NAVI Junior), and aliases (Natus Vincere Junior) still match
+    alias_map = {
+        ("p1", "kills", (1,)): [
+            {"line": 12.5, "opponent": "NAVI", "over_mult": 1.8, "under_mult": 1.8, "p_over": 0.5},
+            {"line": 15.5, "opponent": "NAVI Junior", "over_mult": 1.8, "under_mult": 1.8, "p_over": 0.5},
+        ],
+        ("p2", "kills", (1,)): [
+            {"line": 13.5, "opponent": "Natus Vincere Junior", "over_mult": 1.8, "under_mult": 1.8, "p_over": 0.5},
+        ],
+    }
+    assert L.match_sleeper_line(alias_map, "p1", "kills", (1,), opponent="NAVI Junior")["line"] == 15.5
+    assert L.match_sleeper_line(alias_map, "p2", "kills", (1,), opponent="NAVI Junior")["line"] == 13.5
+
     # Also verify build_slate_payload attaches Sleeper comparison fields for the matching fixture
     out_dir = tmp_path / "out"
     out_dir.mkdir()

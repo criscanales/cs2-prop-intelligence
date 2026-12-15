@@ -129,7 +129,9 @@ def fetch_prizepicks(ttl=120) -> list[PropLine]:
 
 
 def _norm_team_key(name: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "", (name or "").lower())
+    from ..names import norm_team
+
+    return norm_team((name or "").lower().replace("natus vincere", "navi"))
 
 
 def match_sleeper_line(sleeper_map: dict, player: str, stat: str, maps: tuple[int, ...], opponent: str = "") -> dict | None:
@@ -141,11 +143,21 @@ def match_sleeper_line(sleeper_map: dict, player: str, stat: str, maps: tuple[in
         entries = [entries]
     opp_k = _norm_team_key(opponent)
     if opp_k:
+        from ..names import team_similarity
+
+        best_entry, best_score = None, 0.0
         for e in entries:
-            eo = _norm_team_key(e.get("opponent") or "")
-            if eo and (eo == opp_k or eo in opp_k or opp_k in eo):
+            eo_raw = e.get("opponent") or ""
+            eo = _norm_team_key(eo_raw)
+            if not eo:
+                continue
+            if eo == opp_k:
                 return e
-        # If every candidate has a known non-matching opponent, avoid attaching the wrong fixture.
+            score = team_similarity(opponent, eo_raw)
+            if score > best_score:
+                best_entry, best_score = e, score
+        if best_entry is not None and best_score >= 0.75:
+            return best_entry
         if all(_norm_team_key(e.get("opponent") or "") for e in entries):
             return None
     return entries[0] if len(entries) == 1 else None
