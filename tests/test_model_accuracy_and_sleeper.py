@@ -104,10 +104,39 @@ def test_fetch_sleeper_map_and_slate_payload(tmp_path: Path, monkeypatch):
         {
             "status": "active",
             "options": [
-                {"status": "active", "sport": "cs", "subject_id": "1016", "wager_type": "kills_map_1",
+                {"status": "active", "sport": "cs", "game_id": "g1", "subject_team": "Luminosity",
+                 "subject_id": "1016", "wager_type": "kills_map_1",
                  "outcome": "over", "outcome_value": 14.5, "payout_multiplier": "1.90"},
-                {"status": "active", "sport": "cs", "subject_id": "1016", "wager_type": "kills_map_1",
+                {"status": "active", "sport": "cs", "game_id": "g1", "subject_team": "Luminosity",
+                 "subject_id": "1016", "wager_type": "kills_map_1",
                  "outcome": "under", "outcome_value": 14.5, "payout_multiplier": "1.65"},
+            ],
+        },
+        {
+            "status": "active",
+            "options": [
+                {"status": "active", "sport": "cs", "game_id": "g1", "subject_team": "INFINITE",
+                 "subject_id": "2000", "wager_type": "kills_map_1",
+                 "outcome": "over", "outcome_value": 11.5, "payout_multiplier": "1.78"},
+            ],
+        },
+        {
+            "status": "active",
+            "options": [
+                {"status": "active", "sport": "cs", "game_id": "g2", "subject_team": "Luminosity",
+                 "subject_id": "1016", "wager_type": "kills_map_1",
+                 "outcome": "over", "outcome_value": 16.5, "payout_multiplier": "1.78"},
+                {"status": "active", "sport": "cs", "game_id": "g2", "subject_team": "Luminosity",
+                 "subject_id": "1016", "wager_type": "kills_map_1",
+                 "outcome": "under", "outcome_value": 16.5, "payout_multiplier": "1.78"},
+            ],
+        },
+        {
+            "status": "active",
+            "options": [
+                {"status": "active", "sport": "cs", "game_id": "g2", "subject_team": "WBT",
+                 "subject_id": "3000", "wager_type": "kills_map_1",
+                 "outcome": "over", "outcome_value": 12.5, "payout_multiplier": "1.78"},
             ],
         },
         {
@@ -118,7 +147,7 @@ def test_fetch_sleeper_map_and_slate_payload(tmp_path: Path, monkeypatch):
             ],
         },
     ]
-    fake_players = {"1016": {"username": "Rainwaker"}}
+    fake_players = {"1016": {"username": "Rainwaker"}, "2000": {"username": "ScrunK"}, "3000": {"username": "salazar"}}
 
     def fake_fetch(url, **kwargs):
         if "players/cs" in url:
@@ -128,14 +157,19 @@ def test_fetch_sleeper_map_and_slate_payload(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(L, "fetch_json", fake_fetch)
     smap = L.fetch_sleeper_map()
     assert ("rainwaker", "kills", (1,)) in smap
-    entry = smap[("rainwaker", "kills", (1,))]
-    assert entry["line"] == 14.5
-    assert entry["over_mult"] == 1.90
-    assert entry["under_mult"] == 1.65
+    assert len(smap[("rainwaker", "kills", (1,))]) == 2
+    entry_inf = L.match_sleeper_line(smap, "Rainwaker", "kills", (1,), opponent="INFINITE")
+    entry_wbt = L.match_sleeper_line(smap, "Rainwaker", "kills", (1,), opponent="WBT")
+    assert entry_inf["line"] == 14.5
+    assert entry_wbt["line"] == 16.5
+    assert entry_inf["over_mult"] == 1.90
+    assert entry_inf["under_mult"] == 1.65
     # Under is more juiced (1.65 vs 1.90) -> p_over < 0.5
-    assert 0.45 < entry["p_over"] < 0.48
+    assert 0.45 < entry_inf["p_over"] < 0.48
+    # Unmatched opponent across two known fixtures returns None instead of wrong match
+    assert L.match_sleeper_line(smap, "Rainwaker", "kills", (1,), opponent="OtherTeam") is None
 
-    # Also verify build_slate_payload attaches Sleeper comparison fields
+    # Also verify build_slate_payload attaches Sleeper comparison fields for the matching fixture
     out_dir = tmp_path / "out"
     out_dir.mkdir()
     (out_dir / "picks_20261215.json").write_text(json.dumps([

@@ -128,10 +128,33 @@ def fetch_prizepicks(ttl=120) -> list[PropLine]:
     return out
 
 
-def fetch_sleeper_map(ttl=120) -> dict[tuple[str, str, tuple[int, ...]], dict]:
+def _norm_team_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", (name or "").lower())
+
+
+def match_sleeper_line(sleeper_map: dict, player: str, stat: str, maps: tuple[int, ...], opponent: str = "") -> dict | None:
+    """Resolve a Sleeper quote for (player, stat, maps), disambiguating by opponent across multiple fixtures."""
+    entries = sleeper_map.get((player.lower(), stat.lower(), maps))
+    if not entries:
+        return None
+    if isinstance(entries, dict):
+        entries = [entries]
+    opp_k = _norm_team_key(opponent)
+    if opp_k:
+        for e in entries:
+            eo = _norm_team_key(e.get("opponent") or "")
+            if eo and (eo == opp_k or eo in opp_k or opp_k in eo):
+                return e
+        # If every candidate has a known non-matching opponent, avoid attaching the wrong fixture.
+        if all(_norm_team_key(e.get("opponent") or "") for e in entries):
+            return None
+    return entries[0] if len(entries) == 1 else None
+
+
+def fetch_sleeper_map(ttl=120) -> dict[tuple[str, str, tuple[int, ...]], list[dict]]:
     """Fetch active Sleeper CS2 player prop lines keyed by (player_lower, stat, maps).
 
-    Each entry holds line, over_mult, under_mult, and devigged p_over for cross-book comparison.
+    Each key maps to a list of per-fixture entries holding line, opponent, over_mult, under_mult, and devigged p_over.
     """
     raw = fetch_json(SLEEPER_LINES_URL, ttl=ttl)
     if not isinstance(raw, list):
@@ -140,7 +163,13 @@ def fetch_sleeper_map(ttl=120) -> dict[tuple[str, str, tuple[int, ...]], dict]:
     if not cs_items:
         return {}
     players = fetch_json(SLEEPER_PLAYERS_URL, ttl=86400) or {}
-    out: dict[tuple[str, str, tuple[int, ...]], dict] = {}
+    game_teams: dict[str, set[str]] = {}
+    for item in cs_items:
+        for o in (item.get("options") or []):
+            gid, tm = o.get("game_id"), (o.get("subject_team") or "").strip()
+            if gid and tm:
+                game_teams.setdefault(str(gid), set()).add(tm)
+    out: dict[tuple[str, str, tuple[int, ...]], list[dict]] = {}
     for item in cs_items:
         opts = [o for o in (item.get("options") or []) if o.get("status") in (None, "active")]
         if not opts:
@@ -173,12 +202,18 @@ def fetch_sleeper_map(ttl=120) -> dict[tuple[str, str, tuple[int, ...]], dict]:
             elif o.get("outcome") == "under":
                 un = mv
         p_over = round((1.0 / ov) / (1.0 / ov + 1.0 / un), 4) if (ov and un) else None
-        out[(name.lower(), parsed[0], parsed[1])] = {
+        tm = (o0.get("subject_team") or "").strip()
+        others = [t for t in game_teams.get(str(o0.get("game_id") or ""), set()) if t.lower() != tm.lower()]
+        opp = others[0] if len(others) == 1 else ""
+        key = (name.lower(), parsed[0], parsed[1])
+        out.setdefault(key, []).append({
             "line": line,
+            "opponent": opp,
+            "game_id": str(o0.get("game_id") or ""),
             "over_mult": ov,
             "under_mult": un,
             "p_over": p_over,
-        }
+        })
     return out
 
 

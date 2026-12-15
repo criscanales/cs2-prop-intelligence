@@ -716,7 +716,7 @@ def build_slate_payload(out_dir: Path = OUT_DIR, db_path: Path = DB_PATH, maps_c
                     r["also_on"] = ", ".join(others)
 
     try:
-        from ..scraper.lines import fetch_sleeper_map
+        from ..scraper.lines import fetch_sleeper_map, match_sleeper_line
         sleeper_map = fetch_sleeper_map()
     except Exception:
         sleeper_map = {}
@@ -727,7 +727,9 @@ def build_slate_payload(out_dir: Path = OUT_DIR, db_path: Path = DB_PATH, maps_c
             nums = tuple(int(x) for x in re.findall(r"\d", ml))
             if not nums:
                 continue
-            sl = sleeper_map.get((r["player"].lower(), str(r.get("stat") or "kills").lower(), nums))
+            sl = match_sleeper_line(
+                sleeper_map, r["player"], str(r.get("stat") or "kills"), nums, str(r.get("opponent") or "")
+            )
             if not sl:
                 continue
             r["sleeper_line"] = sl["line"]
