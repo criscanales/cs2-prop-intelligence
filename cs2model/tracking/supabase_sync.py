@@ -533,6 +533,7 @@ def _build_player_profiles(lines: list[dict[str, Any]], maps_csv: Path = MAPS_CS
             hss = [x["headshots"] for x in m12 if x["headshots"] is not None]
             rds = [x["rounds"] for x in m12 if x["rounds"]]
             adrs = [x["adr"] for x in m12 if x["adr"] is not None]
+            wons = [int(x["won"]) for x in m12 if x.get("won") is not None]
             tot_k = int(sum(ks)) if len(ks) == 2 else None
             tot_hs = int(sum(hss)) if len(hss) == 2 else None
             tot_r = sum(rds) if rds else 0
@@ -540,6 +541,7 @@ def _build_player_profiles(lines: list[dict[str, Any]], maps_csv: Path = MAPS_CS
                 "date": m12[0]["date"],
                 "opponent": m12[0]["opponent"],
                 "maps": " + ".join(x["map"][:3] for x in m12),
+                "maps_won": sum(wons) if len(wons) == 2 else None,
                 "kills": tot_k,
                 "m1_kills": int(m12[0]["kills"]) if m12[0]["kills"] is not None else None,
                 "m2_kills": int(m12[1]["kills"]) if m12[1]["kills"] is not None else None,

@@ -189,5 +189,7 @@ def test_bo3_media_and_lan_online_profiles(tmp_path: Path, monkeypatch):
     assert prof["recent_maps"][0]["event_type"] == "lan"
     assert prof["recent_maps"][2]["event_type"] == "online"
     assert prof["recent_series"][0]["event_type"] == "lan"
+    assert prof["recent_series"][0]["maps_won"] == 2
     assert prof["recent_series"][1]["event_type"] == "online"
+    assert prof["recent_series"][1]["maps_won"] == 0
 
