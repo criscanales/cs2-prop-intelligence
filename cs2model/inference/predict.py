@@ -49,16 +49,15 @@ class Models:
                    joblib.load(d / "calibrators.joblib"), json.loads((d / "artifacts.json").read_text()), version)
 
     def calibrate(self, stat, n_maps, p, t3=False):
+        if not t3 and self.market_validated(stat):
+            mc = self.calibrators.get(f"market_{stat}")
+            if mc is not None:
+                return float(mc.predict([p])[0])
         key = f"{stat}_{'map' if n_maps == 1 else 'series'}"
         if t3 and self.t3_validated(stat, n_maps):
             key = f"t3_{key}"
         c = self.calibrators.get(key)
-        out = float(c.predict([p])[0]) if c is not None else float(p)
-        if not t3 and self.market_validated(stat):
-            mc = self.calibrators.get(f"market_{stat}")
-            if mc is not None:
-                out = float(mc.predict([out])[0])
-        return out
+        return float(c.predict([p])[0]) if c is not None else float(p)
 
     def market_validated(self, stat):
         """A real-line market calibrator for this stat passed the chronological held-out check."""

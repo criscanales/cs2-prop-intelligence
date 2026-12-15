@@ -155,7 +155,7 @@ def fit_market_calibrators(db_path=None, min_rows: int = 200):
         )
         df = pd.read_sql(
             f"""
-            SELECT player, stat, maps, start_time, line, p_over, actual
+            SELECT player, stat, maps, start_time, line, COALESCE(p_over_raw, p_over) AS p_in, actual
             FROM preds
             WHERE actual IS NOT NULL AND actual != line
               AND COALESCE(void, 0) = 0 AND COALESCE(t3, 0) = 0
@@ -170,7 +170,7 @@ def fit_market_calibrators(db_path=None, min_rows: int = 200):
         return cals, summary
     df["day"] = df["start_time"].astype(str).str[:10]
     df["y_over"] = (df["actual"] > df["line"]).astype(int)
-    df["side"] = np.where(df["p_over"] >= 0.5, "over", "under")
+    df["side"] = np.where(df["p_in"] >= 0.5, "over", "under")
     df = df.drop_duplicates(["player", "stat", "maps", "side", "day"], keep="first").reset_index(drop=True)
 
     for st in ("kills", "headshots"):
@@ -181,10 +181,10 @@ def fit_market_calibrators(db_path=None, min_rows: int = 200):
             continue
         mid = len(g) // 2
         tr, te = g.iloc[:mid], g.iloc[mid:]
-        p_raw = np.clip(te["p_over"].values, 1e-4, 1 - 1e-4)
+        p_raw = np.clip(te["p_in"].values, 1e-4, 1 - 1e-4)
         y_te = te["y_over"].values
-        cal_val = Platt().fit(tr["p_over"].values, tr["y_over"].values)
-        p_cal = np.clip(cal_val.predict(te["p_over"].values), 1e-4, 1 - 1e-4)
+        cal_val = Platt().fit(tr["p_in"].values, tr["y_over"].values)
+        p_cal = np.clip(cal_val.predict(te["p_in"].values), 1e-4, 1 - 1e-4)
         b_raw, b_cal = float(brier_score_loss(y_te, p_raw)), float(brier_score_loss(y_te, p_cal))
         l_raw, l_cal = float(log_loss(y_te, p_raw)), float(log_loss(y_te, p_cal))
         ok = bool(b_cal < b_raw and l_cal < l_raw and cal_val.to_params()["coef"] > 0.05)
@@ -198,7 +198,7 @@ def fit_market_calibrators(db_path=None, min_rows: int = 200):
             "logloss_cal": round(l_cal, 5),
         }
         if ok:
-            full_cal = Platt().fit(g["p_over"].values, g["y_over"].values)
+            full_cal = Platt().fit(g["p_in"].values, g["y_over"].values)
             cals[f"market_{st}"] = full_cal
             entry.update(full_cal.to_params())
         summary["stats"][st] = entry
