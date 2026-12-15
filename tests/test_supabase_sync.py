@@ -102,6 +102,8 @@ def test_build_track_record_payload(tmp_path: Path):
         [
             ("underdog", "A", "oopee", "NAVI Jr", "kills", "1+2", 31.5, "under", 28.5, 26.0, 0.08, "win", "2026-12-14"),
             ("prizepicks", "B", "FejtZ", "NAVI Jr", "headshots", "1+2", 13.5, "over", 15.5, 11.0, 0.05, "loss", "2026-12-14"),
+            # same bet again: other book, moved line, shifted start time on the same day -> counted once
+            ("prizepicks", "A", "OOPEE", "Natus Vincere Junior", "kills", "1+2", 32.0, "under", 28.5, 26.0, 0.09, "win", "2026-12-14 10:10:00+00:00"),
         ],
     )
     conn.commit()
