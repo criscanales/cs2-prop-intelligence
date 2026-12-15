@@ -1,10 +1,13 @@
-history_days: 183         # history window (last ~6 months); players keep maps from earlier teams
+history_days: 365         # history window (~1 year); players keep maps from earlier teams
 quickstart_days: 45       # first run: download this many recent days first, the rest backfills in the background
 history_tiers: [s, a, b, c]  # bo3.gg tiers crawled as player/team history (tier C only adds history)
 tiers: [s, a, b]          # bo3.gg tiers used for training/pricing (S/A = tier 1, B = tier 2)
 team_maps_days: 92        # window for min_team_maps (tier-1/2 maps per team)
 min_team_maps: 12         # both teams need this many tier-1/2 maps in the window (skips one-off teams)
-min_edge: 0.03            # model P(side) - breakeven
+min_edge: 0.02            # model P(side) - breakeven (Tier C floor, calibrated against real lines)
+tier_b_edge: 0.03         # Tier B calibrated edge floor
+tier_a_edge: 0.045        # Tier A calibrated edge floor
+kills_under_edge_bump: 0.02  # extra required edge on kills unders (historically weakest side)
 min_maps: 15              # minimum prior maps for a player
 max_line_gap: 0.35        # |model mean / line - 1| above this => flagged as suspicious, excluded
 line_move_flag: 1.5       # line moved this many kills/HS since first seen => flagged
@@ -24,7 +27,7 @@ unverified_max_stake_pct: 0.005   # stake cap while payouts.yaml has verified: f
 daily_exposure_pct: 0.15  # all slips per day, of bankroll
 max_legs_per_match: 2
 top_n_slips: 10
-retrain_days: 36500         # automatic retraining paused during the confirmation study (normally 7); resume only with Cris's approval
+retrain_days: 7             # weekly automatic retraining
 demon_lower_tier: false     # also price PrizePicks demons for teams below min_team_maps (sidebar toggle)
 demon_min_team_maps: 4      # ...as long as each team has at least this many tier-1/2 maps
 price_tier3: false          # also price lines for teams short on tier-1/2 maps as tier 3 (sidebar toggle)

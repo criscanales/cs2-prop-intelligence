@@ -708,12 +708,35 @@ def build_slate_payload(out_dir: Path = OUT_DIR, db_path: Path = DB_PATH, maps_c
         if len(grp) > 1:
             for r in grp:
                 others = [
-                    f"{'PP' if o['source'] == 'prizepicks' else 'UD'} {o['line']}"
+                    f"{'PP' if o['source'] == 'prizepicks' else 'UD'} {o['line']:g}"
                     for o in grp
                     if o is not r and o["source"] != r["source"]
                 ]
                 if others:
                     r["also_on"] = ", ".join(others)
+
+    try:
+        from ..scraper.lines import fetch_sleeper_map, match_sleeper_line
+        sleeper_map = fetch_sleeper_map()
+    except Exception:
+        sleeper_map = {}
+
+    if sleeper_map:
+        for r in merged:
+            ml = str(r.get("maps_label") or "")
+            nums = tuple(int(x) for x in re.findall(r"\d", ml))
+            if not nums:
+                continue
+            sl = match_sleeper_line(
+                sleeper_map, r["player"], str(r.get("stat") or "kills"), nums, str(r.get("opponent") or "")
+            )
+            if not sl:
+                continue
+            r["sleeper_line"] = sl["line"]
+            r["sleeper_p_over"] = sl["p_over"]
+            r["sleeper_diff"] = round(float(r["line"]) - float(sl["line"]), 2)
+            sl_tag = f"SL {sl['line']:g}"
+            r["also_on"] = f"{r['also_on']}, {sl_tag}" if r.get("also_on") else sl_tag
 
     return {
         "file": latest.name,

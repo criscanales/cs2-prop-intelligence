@@ -8,6 +8,18 @@ from .http import fetch_json
 UNDERDOG_URL = "https://api.underdogfantasy.com/v1/over_under_lines"
 PRIZEPICKS_URL = "https://partner-api.prizepicks.com/projections"
 PRIZEPICKS_CS2_LEAGUE = 265
+SLEEPER_LINES_URL = "https://api.sleeper.app/lines/available?dynamic=true&include_preseason=true&eg=15.control"
+SLEEPER_PLAYERS_URL = "https://api.sleeper.app/players/cs"
+_SLEEPER_WAGERS = {
+    "kills_map_1": ("kills", (1,)),
+    "headshots_map_1": ("headshots", (1,)),
+    "kills_maps_1_2": ("kills", (1, 2)),
+    "headshots_maps_1_2": ("headshots", (1, 2)),
+    "kills_map_2": ("kills", (2,)),
+    "headshots_map_2": ("headshots", (2,)),
+    "kills_map_3": ("kills", (3,)),
+    "headshots_map_3": ("headshots", (3,)),
+}
 
 
 def _parse_time(s):
@@ -113,6 +125,121 @@ def fetch_prizepicks(ttl=120) -> list[PropLine]:
             start_time=_parse_time(a.get("start_time")), odds_type=a.get("odds_type") or "standard",
             over_only=(a.get("odds_type") in ("goblin", "demon")),
         ))
+    return out
+
+
+def _norm_team_key(name: str) -> str:
+    from ..names import norm_team
+
+    return norm_team((name or "").lower().replace("natus vincere", "navi"))
+
+
+_ROSTER_QUALIFIERS = {
+    "academy": "academy", "junior": "junior", "jr": "junior",
+    "fe": "female", "female": "female", "rising": "rising", "nxt": "nxt",
+}
+
+
+def _roster_qualifiers(name: str) -> set[str]:
+    tokens = re.findall(r"[a-z0-9]+", (name or "").lower())
+    return {_ROSTER_QUALIFIERS[t] for t in tokens if t in _ROSTER_QUALIFIERS}
+
+
+def match_sleeper_line(sleeper_map: dict, player: str, stat: str, maps: tuple[int, ...], opponent: str = "") -> dict | None:
+    """Resolve a Sleeper quote for (player, stat, maps), disambiguating by opponent across multiple fixtures."""
+    entries = sleeper_map.get((player.lower(), stat.lower(), maps))
+    if not entries:
+        return None
+    if isinstance(entries, dict):
+        entries = [entries]
+    opp_k = _norm_team_key(opponent)
+    if opp_k:
+        from ..names import team_similarity
+
+        opp_q = _roster_qualifiers(opponent)
+        best_entry, best_score = None, 0.0
+        for e in entries:
+            eo_raw = e.get("opponent") or ""
+            eo = _norm_team_key(eo_raw)
+            if not eo:
+                continue
+            if eo == opp_k:
+                return e
+            if _roster_qualifiers(eo_raw) != opp_q:
+                continue
+            score = team_similarity(opponent, eo_raw)
+            if score > best_score:
+                best_entry, best_score = e, score
+        if best_entry is not None and best_score >= 0.75:
+            return best_entry
+        if all(_norm_team_key(e.get("opponent") or "") for e in entries):
+            return None
+    return entries[0] if len(entries) == 1 else None
+
+
+def fetch_sleeper_map(ttl=120) -> dict[tuple[str, str, tuple[int, ...]], list[dict]]:
+    """Fetch active Sleeper CS2 player prop lines keyed by (player_lower, stat, maps).
+
+    Each key maps to a list of per-fixture entries holding line, opponent, over_mult, under_mult, and devigged p_over.
+    """
+    raw = fetch_json(SLEEPER_LINES_URL, ttl=ttl)
+    if not isinstance(raw, list):
+        return {}
+    cs_items = [x for x in raw if any((o.get("sport") == "cs") for o in (x.get("options") or []))]
+    if not cs_items:
+        return {}
+    players = fetch_json(SLEEPER_PLAYERS_URL, ttl=86400) or {}
+    game_teams: dict[str, set[str]] = {}
+    for item in cs_items:
+        for o in (item.get("options") or []):
+            gid, tm = o.get("game_id"), (o.get("subject_team") or "").strip()
+            if gid and tm:
+                game_teams.setdefault(str(gid), set()).add(tm)
+    out: dict[tuple[str, str, tuple[int, ...]], list[dict]] = {}
+    for item in cs_items:
+        opts = [o for o in (item.get("options") or []) if o.get("status") in (None, "active")]
+        if not opts:
+            continue
+        o0 = opts[0]
+        parsed = _SLEEPER_WAGERS.get(str(o0.get("wager_type") or "").lower())
+        if not parsed:
+            continue
+        p = players.get(str(o0.get("subject_id") or "")) or {}
+        name = (p.get("username") or "").strip()
+        if not name:
+            continue
+        try:
+            line = float(o0["outcome_value"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        ov = un = None
+        for o in opts:
+            mult = o.get("payout_multiplier")
+            if not mult:
+                continue
+            try:
+                mv = float(mult)
+            except (TypeError, ValueError):
+                continue
+            if mv <= 0:
+                continue
+            if o.get("outcome") == "over":
+                ov = mv
+            elif o.get("outcome") == "under":
+                un = mv
+        p_over = round((1.0 / ov) / (1.0 / ov + 1.0 / un), 4) if (ov and un) else None
+        tm = (o0.get("subject_team") or "").strip()
+        others = [t for t in game_teams.get(str(o0.get("game_id") or ""), set()) if t.lower() != tm.lower()]
+        opp = others[0] if len(others) == 1 else ""
+        key = (name.lower(), parsed[0], parsed[1])
+        out.setdefault(key, []).append({
+            "line": line,
+            "opponent": opp,
+            "game_id": str(o0.get("game_id") or ""),
+            "over_mult": ov,
+            "under_mult": un,
+            "p_over": p_over,
+        })
     return out
 
 
