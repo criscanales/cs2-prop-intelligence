@@ -55,3 +55,32 @@ def test_roundtrip_push_and_pull(tmp_path: Path, monkeypatch):
     assert (dst_data / "player_maps.csv").read_text(encoding="utf-8") == "player,kills\noopee,22\n"
     assert (dst_models / "kills_lgbm.txt").read_text(encoding="utf-8") == "tree=1\n"
     assert json.loads((dst_data / "player_roles.json").read_text(encoding="utf-8")) == {"fejtz": ["AWPer", "Entry"]}
+
+
+def test_player_maps_and_models_scoped_sync(tmp_path: Path, monkeypatch):
+    src_data = tmp_path / "src_data"
+    src_models = tmp_path / "src_models"
+    dst_data = tmp_path / "dst_data"
+    src_data.mkdir()
+    src_models.mkdir()
+    (src_data / "player_maps.csv").write_text("game_id,player_id,kills\n1,2,19\n", encoding="utf-8")
+    (src_models / "kills_lgbm.txt").write_text("tree=2\n", encoding="utf-8")
+
+    store: dict[str, bytes] = {"tracking.db.gz": b"untouched"}
+    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "svc-test-key")
+    monkeypatch.setattr(ST, "ensure_bucket", lambda u, k, b: None)
+    monkeypatch.setattr(ST, "upload_object", lambda u, k, b, name, data: store.__setitem__(name, data))
+    monkeypatch.setattr(ST, "download_object", lambda u, k, b, name: store.get(name))
+
+    assert ST.push_player_maps(data_dir=src_data) is True
+    assert store["tracking.db.gz"] == b"untouched"
+    assert "player_maps.csv.gz" in store
+    assert "models.tar.gz" not in store
+
+    assert ST.pull_player_maps(data_dir=dst_data) is True
+    assert (dst_data / "player_maps.csv").read_text(encoding="utf-8") == "game_id,player_id,kills\n1,2,19\n"
+
+    assert ST.push_models(models_dir=src_models) is True
+    assert "models.tar.gz" in store
+    assert store["tracking.db.gz"] == b"untouched"

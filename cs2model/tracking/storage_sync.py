@@ -259,3 +259,42 @@ def pull_state(
         _safe_extract_tar(raw_meta, data_dir)
 
     return True
+
+
+def pull_player_maps(*, data_dir: Path = DATA_DIR) -> bool:
+    """Download only player_maps.csv.gz from Supabase Storage (safe alongside live cron)."""
+    cfg = _storage_config()
+    if not cfg:
+        return False
+    url, key, bucket = cfg
+    raw_maps = download_object(url, key, bucket, "player_maps.csv.gz")
+    if raw_maps:
+        _atomic_gunzip(raw_maps, data_dir / "player_maps.csv")
+    return True
+
+
+def push_player_maps(*, data_dir: Path = DATA_DIR) -> bool:
+    """Upload only player_maps.csv.gz to Supabase Storage (never overwrites tracking.db)."""
+    cfg = _storage_config()
+    if not cfg:
+        return False
+    url, key, bucket = cfg
+    ensure_bucket(url, key, bucket)
+    maps_path = data_dir / "player_maps.csv"
+    if not maps_path.is_file():
+        return False
+    upload_object(url, key, bucket, "player_maps.csv.gz", _gzip_file(maps_path))
+    return True
+
+
+def push_models(*, models_dir: Path = MODELS_DIR) -> bool:
+    """Upload only models.tar.gz to Supabase Storage."""
+    cfg = _storage_config()
+    if not cfg:
+        return False
+    url, key, bucket = cfg
+    ensure_bucket(url, key, bucket)
+    if not models_dir.is_dir() or not any(models_dir.iterdir()):
+        return False
+    upload_object(url, key, bucket, "models.tar.gz", _pack_models(models_dir))
+    return True
