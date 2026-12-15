@@ -134,12 +134,15 @@ def _norm_team_key(name: str) -> str:
     return norm_team((name or "").lower().replace("natus vincere", "navi"))
 
 
-_ROSTER_QUALIFIERS = {"academy", "junior", "jr", "fe", "female", "rising", "nxt"}
+_ROSTER_QUALIFIERS = {
+    "academy": "academy", "junior": "junior", "jr": "junior",
+    "fe": "female", "female": "female", "rising": "rising", "nxt": "nxt",
+}
 
 
 def _roster_qualifiers(name: str) -> set[str]:
-    tokens = set(re.findall(r"[a-z0-9]+", (name or "").lower()))
-    return tokens & _ROSTER_QUALIFIERS
+    tokens = re.findall(r"[a-z0-9]+", (name or "").lower())
+    return {_ROSTER_QUALIFIERS[t] for t in tokens if t in _ROSTER_QUALIFIERS}
 
 
 def match_sleeper_line(sleeper_map: dict, player: str, stat: str, maps: tuple[int, ...], opponent: str = "") -> dict | None:
