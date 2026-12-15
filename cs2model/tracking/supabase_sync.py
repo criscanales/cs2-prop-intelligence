@@ -723,6 +723,29 @@ def build_slate_payload(out_dir: Path = OUT_DIR, db_path: Path = DB_PATH, maps_c
     }
 
 
+def _create_unique_picks_view(conn: sqlite3.Connection) -> None:
+    """picks_u: one row per distinct bet. The same player/stat/maps/side on the same match day is logged once per
+    book, line move and reschedule; only the earliest copy per match counts, and audited exclusions never count."""
+    has_excl = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='exclusions'").fetchone()
+    excl = "AND CAST(id AS TEXT) NOT IN (SELECT row_key FROM exclusions WHERE tbl = 'picks')" if has_excl else ""
+    day = "COALESCE(date(datetime(start_time)), substr(start_time, 1, 10))"
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(picks)")}
+    # the verified bo3 match when known, so copies listed either side of UTC midnight stay one bet
+    match = f"COALESCE('m' || match_id, {day})" if "match_id" in cols else day
+    conn.execute(
+        f"""
+        CREATE TEMP VIEW IF NOT EXISTS picks_u AS
+        SELECT * FROM picks
+        WHERE id IN (
+            SELECT MIN(id) FROM picks
+            WHERE 1 = 1 {excl}
+            GROUP BY lower(player), stat, maps, side,
+                     {match}
+        )
+        """
+    )
+
+
 def _group_breakdown(conn: sqlite3.Connection, col: str) -> list[dict[str, Any]]:
     rows = conn.execute(
         f"""
@@ -731,7 +754,7 @@ def _group_breakdown(conn: sqlite3.Connection, col: str) -> list[dict[str, Any]]
                SUM(CASE WHEN outcome = 'win' THEN 1 ELSE 0 END) AS wins,
                SUM(CASE WHEN outcome = 'loss' THEN 1 ELSE 0 END) AS losses,
                AVG(edge) AS avg_edge
-        FROM picks
+        FROM picks_u
         WHERE outcome IN ('win', 'loss')
         GROUP BY {col}
         ORDER BY total DESC
@@ -758,6 +781,7 @@ def build_track_record_payload(db_path: Path = DB_PATH) -> dict[str, Any]:
         return {"total": 0, "graded": 0, "wins": 0, "losses": 0, "hit_rate": None, "recent": []}
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
+    _create_unique_picks_view(conn)
     row = conn.execute(
         """
         SELECT COUNT(*) AS total,
@@ -776,7 +800,7 @@ def build_track_record_payload(db_path: Path = DB_PATH) -> dict[str, Any]:
         SELECT COUNT(*) AS total,
                SUM(CASE WHEN outcome='win' THEN 1 ELSE 0 END) AS wins,
                SUM(CASE WHEN outcome='loss' THEN 1 ELSE 0 END) AS losses
-        FROM picks
+        FROM picks_u
         """
     ).fetchone()
     by_tier = _group_breakdown(conn, "tier")
@@ -812,7 +836,7 @@ def build_track_record_payload(db_path: Path = DB_PATH) -> dict[str, Any]:
     recent_rows = conn.execute(
         """
         SELECT source, tier, player, opponent, stat, maps, line, side, model_mean, actual, edge, outcome, start_time
-        FROM picks
+        FROM picks_u
         WHERE outcome IN ('win', 'loss', 'push')
         ORDER BY id DESC
         LIMIT 50
