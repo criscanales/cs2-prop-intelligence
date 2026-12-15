@@ -725,9 +725,13 @@ def build_slate_payload(out_dir: Path = OUT_DIR, db_path: Path = DB_PATH, maps_c
 
 def _create_unique_picks_view(conn: sqlite3.Connection) -> None:
     """picks_u: one row per distinct bet. The same player/stat/maps/side on the same match day is logged once per
-    book, line move and reschedule; only the earliest copy counts, and audited exclusions never count."""
+    book, line move and reschedule; only the earliest copy per match counts, and audited exclusions never count."""
     has_excl = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='exclusions'").fetchone()
     excl = "AND CAST(id AS TEXT) NOT IN (SELECT row_key FROM exclusions WHERE tbl = 'picks')" if has_excl else ""
+    day = "COALESCE(date(datetime(start_time)), substr(start_time, 1, 10))"
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(picks)")}
+    # the verified bo3 match when known, so copies listed either side of UTC midnight stay one bet
+    match = f"COALESCE('m' || match_id, {day})" if "match_id" in cols else day
     conn.execute(
         f"""
         CREATE TEMP VIEW IF NOT EXISTS picks_u AS
@@ -736,7 +740,7 @@ def _create_unique_picks_view(conn: sqlite3.Connection) -> None:
             SELECT MIN(id) FROM picks
             WHERE 1 = 1 {excl}
             GROUP BY lower(player), stat, maps, side,
-                     COALESCE(date(datetime(start_time)), substr(start_time, 1, 10))
+                     {match}
         )
         """
     )
