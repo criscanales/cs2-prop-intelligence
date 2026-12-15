@@ -28,6 +28,10 @@ def main(argv=None):
     cpull.add_argument("--skip-models", action="store_true", help="skip downloading models.tar.gz")
     cpush = sub.add_parser("cloud-push", help="upload tracking.db, player_maps.csv, models, and metadata to Supabase Storage")
     cpush.add_argument("--skip-models", action="store_true", help="skip uploading models.tar.gz")
+    bf = sub.add_parser("backfill-chunk", help="crawl a historical date chunk, merge with latest cloud player_maps.csv, and push only player_maps.csv.gz")
+    bf.add_argument("--end", required=True, help="chunk end date (YYYY-MM-DD)")
+    bf.add_argument("--days", type=int, default=31, help="number of days to crawl ending at --end")
+    pm = sub.add_parser("cloud-push-models", help="upload only models.tar.gz to Supabase Storage")
     rg = sub.add_parser("regrade", help="re-check settled picks/preds against bo3 results and fix wrong settlements")
     rg.add_argument("--dry-run", action="store_true")
     au = sub.add_parser("audit-tracking", help="exclude post-start and rescheduled-duplicate records from reports (append-only)")
@@ -95,6 +99,32 @@ def main(argv=None):
         if not push_state(include_models=not a.skip_models):
             raise SystemExit("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set")
         print("pushed KPR Lab state to Supabase Storage")
+    elif a.cmd == "cloud-push-models":
+        from .tracking.storage_sync import push_models
+        if not push_models():
+            raise SystemExit("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set and models/ non-empty")
+        print("pushed models.tar.gz to Supabase Storage")
+    elif a.cmd == "backfill-chunk":
+        from datetime import date as _date
+        from .scraper.bo3_history import HIST_PATH, crawl, merge_history, read_history, _write_history, history_lock
+        from .tracking.storage_sync import pull_player_maps, push_player_maps
+        end_d = _date.fromisoformat(a.end)
+        if not pull_player_maps():
+            raise SystemExit("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set")
+        known_df = read_history() if HIST_PATH.exists() else None
+        crawled = crawl(a.days, end=end_d, tiers=("s", "a", "b", "c"), write=False, known=known_df)
+        pull_player_maps()
+        with history_lock():
+            latest = read_history() if HIST_PATH.exists() else None
+            merged = merge_history(latest, crawled)
+            if not merged.empty:
+                _write_history(merged)
+        if not merged.empty:
+            push_player_maps()
+            print(f"backfill-chunk end={end_d} days={a.days}: total {len(merged)} rows "
+                  f"({merged['date'].min()} .. {merged['date'].max()})")
+        else:
+            print(f"backfill-chunk end={end_d} days={a.days}: no rows crawled")
     elif a.cmd == "audit-tracking":
         audit_cmd(a.dry_run)
     elif a.cmd == "map3-report":
