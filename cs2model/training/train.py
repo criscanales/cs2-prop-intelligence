@@ -155,9 +155,9 @@ def fit_market_calibrators(db_path=None, min_rows: int = 200, base_calibrators: 
         )
         df = pd.read_sql(
             f"""
-            SELECT player, stat, maps, start_time, line, COALESCE(p_over_raw, p_over) AS p_in, actual
+            SELECT player, stat, maps, start_time, line, p_over_raw AS p_in, actual
             FROM preds
-            WHERE actual IS NOT NULL
+            WHERE actual IS NOT NULL AND p_over_raw IS NOT NULL
               AND COALESCE(void, 0) = 0 AND COALESCE(t3, 0) = 0
               {excl}
             ORDER BY start_time
