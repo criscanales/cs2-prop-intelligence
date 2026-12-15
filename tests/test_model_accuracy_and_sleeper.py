@@ -181,6 +181,9 @@ def test_fetch_sleeper_map_and_slate_payload(tmp_path: Path, monkeypatch):
     }
     assert L.match_sleeper_line(alias_map, "p1", "kills", (1,), opponent="NAVI Junior")["line"] == 15.5
     assert L.match_sleeper_line(alias_map, "p2", "kills", (1,), opponent="NAVI Junior")["line"] == 13.5
+    # Main roster does not fuzzily match academy roster (Team Spirit vs Spirit Academy)
+    acad_map = {("p3", "kills", (1,)): [{"line": 14.5, "opponent": "Spirit Academy", "over_mult": 1.8, "under_mult": 1.8, "p_over": 0.5}]}
+    assert L.match_sleeper_line(acad_map, "p3", "kills", (1,), opponent="Team Spirit") is None
 
     # Also verify build_slate_payload attaches Sleeper comparison fields for the matching fixture
     out_dir = tmp_path / "out"

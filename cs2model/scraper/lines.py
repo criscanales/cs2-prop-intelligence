@@ -134,6 +134,14 @@ def _norm_team_key(name: str) -> str:
     return norm_team((name or "").lower().replace("natus vincere", "navi"))
 
 
+_ROSTER_QUALIFIERS = {"academy", "junior", "jr", "fe", "female", "rising", "nxt"}
+
+
+def _roster_qualifiers(name: str) -> set[str]:
+    tokens = set(re.findall(r"[a-z0-9]+", (name or "").lower()))
+    return tokens & _ROSTER_QUALIFIERS
+
+
 def match_sleeper_line(sleeper_map: dict, player: str, stat: str, maps: tuple[int, ...], opponent: str = "") -> dict | None:
     """Resolve a Sleeper quote for (player, stat, maps), disambiguating by opponent across multiple fixtures."""
     entries = sleeper_map.get((player.lower(), stat.lower(), maps))
@@ -145,6 +153,7 @@ def match_sleeper_line(sleeper_map: dict, player: str, stat: str, maps: tuple[in
     if opp_k:
         from ..names import team_similarity
 
+        opp_q = _roster_qualifiers(opponent)
         best_entry, best_score = None, 0.0
         for e in entries:
             eo_raw = e.get("opponent") or ""
@@ -153,6 +162,8 @@ def match_sleeper_line(sleeper_map: dict, player: str, stat: str, maps: tuple[in
                 continue
             if eo == opp_k:
                 return e
+            if _roster_qualifiers(eo_raw) != opp_q:
+                continue
             score = team_similarity(opponent, eo_raw)
             if score > best_score:
                 best_entry, best_score = e, score
