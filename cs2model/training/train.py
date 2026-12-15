@@ -157,7 +157,7 @@ def fit_market_calibrators(db_path=None, min_rows: int = 200):
             f"""
             SELECT player, stat, maps, start_time, line, COALESCE(p_over_raw, p_over) AS p_in, actual
             FROM preds
-            WHERE actual IS NOT NULL AND actual != line
+            WHERE actual IS NOT NULL
               AND COALESCE(void, 0) = 0 AND COALESCE(t3, 0) = 0
               {excl}
             ORDER BY start_time
