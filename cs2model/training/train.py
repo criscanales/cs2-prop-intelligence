@@ -127,6 +127,84 @@ def series_pairs(df):
     return piv[1].astype(int).values, piv[2].astype(int).values
 
 
+def fit_market_calibrators(db_path=None, min_rows: int = 200):
+    """Fit second-stage Platt calibrators on real graded sportsbook lines in tracking.db.
+
+    Validates chronologically (50/50 split by start_time) and only activates a stat's calibrator when
+    both out-of-sample Brier score and log-loss strictly improve over the synthetic-line probabilities.
+    """
+    import sqlite3
+    from sklearn.metrics import brier_score_loss, log_loss
+    from ..tracking.store import DB_PATH
+
+    path = DB_PATH if db_path is None else db_path
+    summary = {"validated": {}, "stats": {}}
+    cals = {}
+    if not path.exists():
+        return cals, summary
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        has_preds = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='preds'").fetchone()
+        if not has_preds:
+            return cals, summary
+        has_excl = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='exclusions'").fetchone()
+        excl = (
+            "AND (source || '|' || player || '|' || stat || '|' || maps || '|' || start_time) "
+            "NOT IN (SELECT row_key FROM exclusions WHERE tbl='preds')"
+            if has_excl else ""
+        )
+        df = pd.read_sql(
+            f"""
+            SELECT player, stat, maps, start_time, line, p_over, actual
+            FROM preds
+            WHERE actual IS NOT NULL AND actual != line
+              AND COALESCE(void, 0) = 0 AND COALESCE(t3, 0) = 0
+              {excl}
+            ORDER BY start_time
+            """,
+            con,
+        )
+    finally:
+        con.close()
+    if df.empty:
+        return cals, summary
+    df["day"] = df["start_time"].astype(str).str[:10]
+    df["y_over"] = (df["actual"] > df["line"]).astype(int)
+    df["side"] = np.where(df["p_over"] >= 0.5, "over", "under")
+    df = df.drop_duplicates(["player", "stat", "maps", "side", "day"], keep="first").reset_index(drop=True)
+
+    for st in ("kills", "headshots"):
+        g = df[df["stat"] == st].reset_index(drop=True)
+        if len(g) < min_rows:
+            summary["validated"][st] = False
+            summary["stats"][st] = {"n": int(len(g)), "reason": "insufficient_rows"}
+            continue
+        mid = len(g) // 2
+        tr, te = g.iloc[:mid], g.iloc[mid:]
+        p_raw = np.clip(te["p_over"].values, 1e-4, 1 - 1e-4)
+        y_te = te["y_over"].values
+        cal_val = Platt().fit(tr["p_over"].values, tr["y_over"].values)
+        p_cal = np.clip(cal_val.predict(te["p_over"].values), 1e-4, 1 - 1e-4)
+        b_raw, b_cal = float(brier_score_loss(y_te, p_raw)), float(brier_score_loss(y_te, p_cal))
+        l_raw, l_cal = float(log_loss(y_te, p_raw)), float(log_loss(y_te, p_cal))
+        ok = bool(b_cal < b_raw and l_cal < l_raw and cal_val.to_params()["coef"] > 0.05)
+        summary["validated"][st] = ok
+        entry = {
+            "n": int(len(g)),
+            "val_n": int(len(te)),
+            "brier_raw": round(b_raw, 5),
+            "brier_cal": round(b_cal, 5),
+            "logloss_raw": round(l_raw, 5),
+            "logloss_cal": round(l_cal, 5),
+        }
+        if ok:
+            full_cal = Platt().fit(g["p_over"].values, g["y_over"].values)
+            cals[f"market_{st}"] = full_cal
+            entry.update(full_cal.to_params())
+        summary["stats"][st] = entry
+    return cals, summary
+
+
 def train(hist=None, out_dir=None, quick_start=False):
     """Fit and write the models to out_dir (default models/). quick_start marks a model trained on partial history."""
     out_dir = MODEL_DIR if out_dir is None else out_dir
@@ -253,6 +331,11 @@ def train(hist=None, out_dir=None, quick_start=False):
     calibrators.update(t3_cal)
     art["tier3"] = tier3.summary(report["tier3"])
     log.info("tier-3 calibration validated: %s", art["tier3"]["validated"])
+
+    mkt_cal, report["market_cal"] = fit_market_calibrators()
+    calibrators.update(mkt_cal)
+    art["market_cal"] = report["market_cal"]
+    log.info("market real-line calibration validated: %s", art["market_cal"]["validated"])
 
     from ..maps import pool as map_pool
     art["map_model"], report["map_model"] = map_pool.train(hist)

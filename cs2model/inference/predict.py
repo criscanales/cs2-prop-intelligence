@@ -53,12 +53,34 @@ class Models:
         if t3 and self.t3_validated(stat, n_maps):
             key = f"t3_{key}"
         c = self.calibrators.get(key)
-        return float(c.predict([p])[0]) if c is not None else p
+        out = float(c.predict([p])[0]) if c is not None else float(p)
+        if not t3 and self.market_validated(stat):
+            mc = self.calibrators.get(f"market_{stat}")
+            if mc is not None:
+                out = float(mc.predict([out])[0])
+        return out
+
+    def market_validated(self, stat):
+        """A real-line market calibrator for this stat passed the chronological held-out check."""
+        return bool(self.art.get("market_cal", {}).get("validated", {}).get(stat)) and f"market_{stat}" in self.calibrators
 
     def t3_validated(self, stat, n_maps):
         """A tier-3 calibrator for this market passed the held-out check (training/tier3.py)."""
         key = f"{stat}_{'map' if n_maps == 1 else 'series'}"
         return bool(self.art.get("tier3", {}).get("validated", {}).get(key)) and f"t3_{key}" in self.calibrators
+
+
+def market_kpr_shift(p_mkt, p_elo, win_ratio: float, gamma: float = 0.75):
+    """Adjust predicted KPR when pre-match market win probability disagrees with team Elo.
+
+    LightGBM trains on p_win_elo (leak-free), while win_multipliers normalises E[mult] = 1.
+    Without this shift, heavy market favorites whose Elo is stale/new get underpredicted and
+    underdogs get overpredicted.
+    """
+    r_eff = 1.0 + gamma * (float(win_ratio) - 1.0)
+    pm = np.clip(np.asarray(p_mkt, float), 0.05, 0.95)
+    pe = np.clip(np.asarray(p_elo, float), 0.05, 0.95)
+    return np.clip((pm * r_eff + (1.0 - pm)) / (pe * r_eff + (1.0 - pe)), 0.88, 1.12)
 
 
 def series_win(p_map, best_of):
@@ -323,6 +345,11 @@ class Predictor:
         X["hs_hat"] = np.clip(np.exp(self.m.hs.predict(X[self.m.hs.feature_name()], raw_score=True, num_threads=self.lgb_threads)), 0.05, 0.95)
         sh = self.m.art.get("shrink", {})
         X["kpr_hat"] = shrunk_rate(X.kpr_hat.values, X.kpr_shrunk.values, sh.get("kills", 1.0))
+        if odds is not None and p_map:
+            p_mkt_a = float(np.mean([p_map[j] for j in p_map]))
+            p_mkt = np.where(X.team_id.values == a, p_mkt_a, 1.0 - p_mkt_a)
+            p_elo = np.clip(X.p_win_elo.fillna(0.5).values, 0.05, 0.95)
+            X["kpr_hat"] = X["kpr_hat"].values * market_kpr_shift(p_mkt, p_elo, self.m.art["win_ratio"])
         X["hs_hat"] = np.clip(shrunk_rate(X.hs_hat.values, X.hs_pct_shrunk.values, sh.get("headshots", 1.0)), 0.05, 0.95)
         rounds = {}
         for j in range(1, min(best_of, 3) + 1):
@@ -717,12 +744,15 @@ def apply_rules(s: pd.DataFrame, st, con=None) -> pd.DataFrame:
                 f.append(f"line moved {fl}->{r.line}" + (" against model" if moved_against else ""))
         flags.append("; ".join(f))
         t3, t3_ok = r.get("t3") is True or r.get("t3") == 1, r.get("t3_validated") is True or r.get("t3_validated") == 1
-        min_edge = float(st.get("tier3_min_edge", 0.06)) if t3 else st["min_edge"]
+        ku_bump = float(st.get("kills_under_edge_bump", 0.0)) if (r.stat == "kills" and r.side == "under") else 0.0
+        min_edge = (float(st.get("tier3_min_edge", 0.06)) if t3 else float(st["min_edge"])) + ku_bump
+        tier_a_edge = float(st.get("tier_a_edge", 0.06)) + ku_bump
+        tier_b_edge = float(st.get("tier_b_edge", 0.04)) + ku_bump
         if f or r.edge < min_edge or (t3 and not t3_ok):
             tiers.append("-")
-        elif r.n_maps >= 30 and r.tenure >= 10 and r.edge >= 0.06 and r.odds_source != "elo":
+        elif r.n_maps >= 30 and r.tenure >= 10 and r.edge >= tier_a_edge and r.odds_source != "elo":
             tiers.append("A")
-        elif r.n_maps >= 20 and r.edge >= 0.04:
+        elif r.n_maps >= 20 and r.edge >= tier_b_edge:
             tiers.append("B")
         else:
             tiers.append("C")

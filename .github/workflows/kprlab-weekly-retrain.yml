@@ -1,0 +1,43 @@
+name: KPR Lab Weekly CS2 Retrain
+
+on:
+  schedule:
+    # Every Monday at 09:00 UTC
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: kprlab-cron
+  cancel-in-progress: false
+
+jobs:
+  retrain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      SUPABASE_BUCKET: ${{ secrets.SUPABASE_BUCKET || 'kprlab-state' }}
+    steps:
+      - name: Checkout cs2-prop-intelligence
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt "pandas>=2.0,<3" "scikit-learn==1.7.2" "psycopg[binary]>=3.1"
+
+      - name: Pull state from Supabase Storage
+        run: python -m cs2model.cli cloud-pull
+
+      - name: Retrain CS2 models and real-line calibrators
+        run: python -m cs2model.cli train
+
+      - name: Push updated models to Supabase Storage
+        run: python -m cs2model.cli cloud-push
