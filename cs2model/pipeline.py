@@ -53,13 +53,40 @@ def run_slate(predictor=None, line_sources=("underdog", "prizepicks"), book_sour
         store.snapshot_lines(lines, con)
     slate, details, unmatched = predictor.build_slate(lines, books, n_sims=n_sims, con=con)
     slate = add_match_meta(slate, odds_at)
+    slate = _attach_sleeper(slate)
     if log:
-        store.log_preds(pd.concat([slate, getattr(predictor, "t3_collected", pd.DataFrame())]), con)
+        t3_df = _attach_sleeper(getattr(predictor, "t3_collected", pd.DataFrame()))
+        store.log_preds(pd.concat([slate, t3_df]), con)
         store.log_map_odds(getattr(predictor, "map_odds_log", []), odds_at, con)
     return {"slate": slate, "details": details, "unmatched": unmatched, "errors": e1 + e2,
             "recon": reconcile(len(lines), slate, unmatched),
             "n_lines": len(lines), "sig": line_sig(lines), "n_books": len(books), "predictor": predictor,
             "ts": datetime.now(timezone.utc)}
+
+
+def _attach_sleeper(slate, sleeper_map=None):
+    """Attach sleeper_line and sleeper_p_over columns to a priced slate (best-effort, never fails pricing)."""
+    if slate is None or slate.empty:
+        return slate
+    if sleeper_map is None:
+        try:
+            from .scraper.lines import fetch_sleeper_map
+            sleeper_map = fetch_sleeper_map()
+        except Exception:
+            sleeper_map = {}
+    if not sleeper_map:
+        return slate
+    from .scraper.lines import match_sleeper_line
+    s = slate.copy()
+    sl_lines, sl_probs = [], []
+    for r in s.itertuples():
+        maps = r.maps if isinstance(r.maps, tuple) else tuple(int(x) for x in str(r.maps).replace("+", ",").split(",") if x.strip().isdigit())
+        sl = match_sleeper_line(sleeper_map, str(r.player), str(r.stat), maps, str(getattr(r, "opponent", "") or "")) if maps else None
+        sl_lines.append(sl["line"] if sl else None)
+        sl_probs.append(sl["p_over"] if sl else None)
+    s["sleeper_line"] = sl_lines
+    s["sleeper_p_over"] = sl_probs
+    return s
 
 
 def add_match_meta(slate, odds_at, meta=None):

@@ -735,6 +735,11 @@ def build_slate_payload(out_dir: Path = OUT_DIR, db_path: Path = DB_PATH, maps_c
             r["sleeper_line"] = sl["line"]
             r["sleeper_p_over"] = sl["p_over"]
             r["sleeper_diff"] = round(float(r["line"]) - float(sl["line"]), 2)
+            r["sleeper_soft_edge"] = round(
+                (float(sl["line"]) - float(r["line"])) if str(r.get("side") or "").upper() == "OVER"
+                else (float(r["line"]) - float(sl["line"])),
+                2,
+            )
             sl_tag = f"SL {sl['line']:g}"
             r["also_on"] = f"{r['also_on']}, {sl_tag}" if r.get("also_on") else sl_tag
 

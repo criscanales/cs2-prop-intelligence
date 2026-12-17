@@ -84,6 +84,12 @@ def connect(path=DB_PATH):
     if "void" not in {r[1] for r in con.execute("PRAGMA table_info(preds)")}:
         con.execute("ALTER TABLE preds ADD COLUMN void INTEGER DEFAULT 0")  # a requested map was never played
         con.commit()
+    pcols = {r[1] for r in con.execute("PRAGMA table_info(preds)")}
+    if "sleeper_line" not in pcols:
+        con.execute("ALTER TABLE preds ADD COLUMN sleeper_line REAL")
+    if "sleeper_p_over" not in pcols:
+        con.execute("ALTER TABLE preds ADD COLUMN sleeper_p_over REAL")
+    con.commit()
     for t in ("preds", "picks"):
         cols = {r[1] for r in con.execute(f"PRAGMA table_info({t})")}
         if "match_id" not in cols:
@@ -174,15 +180,18 @@ def log_preds(slate, con=None, status=_FETCH):
         st = st.tz_localize("UTC") if st.tzinfo is None else st
         if st > now:
             t3, raw = getattr(r, "t3", False), getattr(r, "p_over_raw", None)
+            sl_line, sl_p = getattr(r, "sleeper_line", None), getattr(r, "sleeper_p_over", None)
             row = (r.source, r.player, r.team, r.opponent, r.stat, _maps(r.maps), st.isoformat(), _now(),
                    float(r.line), float(r.model_mean), float(r.p_over), int(t3 is True or t3 == 1),
-                   None if raw is None or raw != raw else float(raw))
+                   None if raw is None or raw != raw else float(raw),
+                   None if sl_line is None or sl_line != sl_line else float(sl_line),
+                   None if sl_p is None or sl_p != sl_p else float(sl_p))
             g = _gate(con, "preds", getattr(r, "team_id", None), getattr(r, "opp_id", None), status, row, st)
             if g is not None:
                 rows.append(row + g)
                 shadow_rows.append(tuple(_num(getattr(r, c, None)) for c in ("be_over", "be_under", "p_push")))
     q = ("INTO preds (source, player, team, opponent, stat, maps, start_time, ts, line, model_mean, p_over, t3, p_over_raw, "
-         "match_id, prematch) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+         "sleeper_line, sleeper_p_over, match_id, prematch) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
     con.executemany("INSERT OR REPLACE " + q, [x for x in rows if x[-1] == "scheduled"])
     con.executemany("INSERT OR IGNORE " + q, [x for x in rows if x[-1] != "scheduled"])  # never overwrite a confident price
     _log_shadow(con, rows, shadow_rows)

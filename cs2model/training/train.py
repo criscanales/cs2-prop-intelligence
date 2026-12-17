@@ -155,7 +155,7 @@ def fit_market_calibrators(db_path=None, min_rows: int = 200, base_calibrators: 
         )
         df = pd.read_sql(
             f"""
-            SELECT player, stat, maps, start_time, line, p_over_raw AS p_in, actual
+            SELECT source, player, stat, maps, start_time, line, p_over_raw AS p_in, actual
             FROM preds
             WHERE actual IS NOT NULL AND p_over_raw IS NOT NULL
               AND COALESCE(void, 0) = 0 AND COALESCE(t3, 0) = 0
@@ -171,46 +171,95 @@ def fit_market_calibrators(db_path=None, min_rows: int = 200, base_calibrators: 
     df["day"] = df["start_time"].astype(str).str[:10]
     df["y_over"] = (df["actual"] > df["line"]).astype(int)
     df["side"] = np.where(df["p_in"] >= 0.5, "over", "under")
-    df = df.drop_duplicates(["player", "stat", "maps", "side", "day"], keep="first").reset_index(drop=True)
+    df_pooled = df.drop_duplicates(["player", "stat", "maps", "side", "day"], keep="first").reset_index(drop=True)
+    df_src = df.drop_duplicates(["source", "player", "stat", "maps", "side", "day"], keep="first").reset_index(drop=True)
+
+    def _base_pred(te_df, st_name):
+        p_raw = np.clip(te_df["p_in"].values, 1e-4, 1 - 1e-4)
+        if not base_calibrators:
+            return p_raw
+        p_base = np.empty(len(te_df), dtype=float)
+        is_single = te_df["maps"].astype(str).str.strip().isin({"1", "2", "3", "(1,)", "(2,)", "(3,)"}).values
+        for i, (pr, single) in enumerate(zip(p_raw, is_single)):
+            bc = base_calibrators.get(f"{st_name}_{'map' if single else 'series'}")
+            p_base[i] = float(bc.predict([pr])[0]) if bc is not None else pr
+        return np.clip(p_base, 1e-4, 1 - 1e-4)
 
     for st in ("kills", "headshots"):
-        g = df[df["stat"] == st].reset_index(drop=True)
+        g = df_pooled[df_pooled["stat"] == st].reset_index(drop=True)
         if len(g) < min_rows:
             summary["validated"][st] = False
             summary["stats"][st] = {"n": int(len(g)), "reason": "insufficient_rows"}
-            continue
-        mid = len(g) // 2
-        tr, te = g.iloc[:mid], g.iloc[mid:]
-        p_raw = np.clip(te["p_in"].values, 1e-4, 1 - 1e-4)
-        if base_calibrators:
-            p_base = np.empty(len(te), dtype=float)
-            is_single = te["maps"].astype(str).str.strip().isin({"1", "2", "3", "(1,)", "(2,)", "(3,)"}).values
-            for i, (pr, single) in enumerate(zip(p_raw, is_single)):
-                bc = base_calibrators.get(f"{st}_{'map' if single else 'series'}")
-                p_base[i] = float(bc.predict([pr])[0]) if bc is not None else pr
-            p_base = np.clip(p_base, 1e-4, 1 - 1e-4)
+            pooled_val_cal = None
         else:
-            p_base = p_raw
-        y_te = te["y_over"].values
-        cal_val = Platt().fit(tr["p_in"].values, tr["y_over"].values)
-        p_cal = np.clip(cal_val.predict(te["p_in"].values), 1e-4, 1 - 1e-4)
-        b_raw, b_cal = float(brier_score_loss(y_te, p_base)), float(brier_score_loss(y_te, p_cal))
-        l_raw, l_cal = float(log_loss(y_te, p_base)), float(log_loss(y_te, p_cal))
-        ok = bool(b_cal < b_raw and l_cal < l_raw and cal_val.to_params()["coef"] > 0.05)
-        summary["validated"][st] = ok
-        entry = {
-            "n": int(len(g)),
-            "val_n": int(len(te)),
-            "brier_raw": round(b_raw, 5),
-            "brier_cal": round(b_cal, 5),
-            "logloss_raw": round(l_raw, 5),
-            "logloss_cal": round(l_cal, 5),
-        }
-        if ok:
-            full_cal = Platt().fit(g["p_in"].values, g["y_over"].values)
-            cals[f"market_{st}"] = full_cal
-            entry.update(full_cal.to_params())
-        summary["stats"][st] = entry
+            mid = len(g) // 2
+            tr, te = g.iloc[:mid], g.iloc[mid:]
+            p_base = _base_pred(te, st)
+            y_te = te["y_over"].values
+            cal_val = Platt().fit(tr["p_in"].values, tr["y_over"].values)
+            p_cal = np.clip(cal_val.predict(te["p_in"].values), 1e-4, 1 - 1e-4)
+            b_raw, b_cal = float(brier_score_loss(y_te, p_base)), float(brier_score_loss(y_te, p_cal))
+            l_raw, l_cal = float(log_loss(y_te, p_base)), float(log_loss(y_te, p_cal))
+            ok = bool(b_cal < b_raw and l_cal < l_raw and cal_val.to_params()["coef"] > 0.05)
+            summary["validated"][st] = ok
+            entry = {
+                "n": int(len(g)),
+                "val_n": int(len(te)),
+                "brier_raw": round(b_raw, 5),
+                "brier_cal": round(b_cal, 5),
+                "logloss_raw": round(l_raw, 5),
+                "logloss_cal": round(l_cal, 5),
+            }
+            if ok:
+                full_cal = Platt().fit(g["p_in"].values, g["y_over"].values)
+                cals[f"market_{st}"] = full_cal
+                entry.update(full_cal.to_params())
+                pooled_val_cal = cal_val
+            else:
+                pooled_val_cal = None
+            summary["stats"][st] = entry
+
+        # Source-specific calibrators (e.g. prizepicks vs underdog): only activate if they strictly
+        # beat whichever baseline they replace (pooled market calibrator if validated, else base_calibrators)
+        for src in ("prizepicks", "underdog"):
+            key = f"{src}_{st}"
+            gs = df_src[(df_src["stat"] == st) & (df_src["source"].astype(str).str.lower() == src)].reset_index(drop=True)
+            if len(gs) < min_rows:
+                summary["validated"][key] = False
+                summary["stats"][key] = {"n": int(len(gs)), "reason": "insufficient_rows"}
+                continue
+            mid = len(gs) // 2
+            tr_s, te_s = gs.iloc[:mid], gs.iloc[mid:]
+            y_te_s = te_s["y_over"].values
+            if pooled_val_cal is not None:
+                # Fit pooled on strictly pre-test rows to avoid lookahead when comparing against source calibrator
+                cutoff_t = te_s["start_time"].iloc[0]
+                pre_pool = g[g["start_time"] < cutoff_t]
+                if len(pre_pool) >= min_rows // 2:
+                    p_ref = np.clip(Platt().fit(pre_pool["p_in"].values, pre_pool["y_over"].values).predict(te_s["p_in"].values), 1e-4, 1 - 1e-4)
+                else:
+                    p_ref = _base_pred(te_s, st)
+            else:
+                p_ref = _base_pred(te_s, st)
+            cal_s = Platt().fit(tr_s["p_in"].values, tr_s["y_over"].values)
+            p_cal_s = np.clip(cal_s.predict(te_s["p_in"].values), 1e-4, 1 - 1e-4)
+            b_ref, b_s = float(brier_score_loss(y_te_s, p_ref)), float(brier_score_loss(y_te_s, p_cal_s))
+            l_ref, l_s = float(log_loss(y_te_s, p_ref)), float(log_loss(y_te_s, p_cal_s))
+            ok_s = bool(b_s < b_ref and l_s < l_ref and cal_s.to_params()["coef"] > 0.05)
+            summary["validated"][key] = ok_s
+            s_entry = {
+                "n": int(len(gs)),
+                "val_n": int(len(te_s)),
+                "brier_ref": round(b_ref, 5),
+                "brier_cal": round(b_s, 5),
+                "logloss_ref": round(l_ref, 5),
+                "logloss_cal": round(l_s, 5),
+            }
+            if ok_s:
+                full_s = Platt().fit(gs["p_in"].values, gs["y_over"].values)
+                cals[f"market_{key}"] = full_s
+                s_entry.update(full_s.to_params())
+            summary["stats"][key] = s_entry
     return cals, summary
 
 
