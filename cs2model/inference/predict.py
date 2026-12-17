@@ -48,20 +48,26 @@ class Models:
         return cls(lgb.Booster(model_file=str(d / "kills_lgbm.txt")), lgb.Booster(model_file=str(d / "hs_lgbm.txt")),
                    joblib.load(d / "calibrators.joblib"), json.loads((d / "artifacts.json").read_text()), version)
 
-    def calibrate(self, stat, n_maps, p, t3=False):
-        if not t3 and self.market_validated(stat):
-            mc = self.calibrators.get(f"market_{stat}")
-            if mc is not None:
-                return float(mc.predict([p])[0])
+    def calibrate(self, stat, n_maps, p, t3=False, source=None):
+        if not t3:
+            if source and self.market_validated(stat, source):
+                mc = self.calibrators.get(f"market_{str(source).lower()}_{stat}")
+                if mc is not None:
+                    return float(mc.predict([p])[0])
+            if self.market_validated(stat):
+                mc = self.calibrators.get(f"market_{stat}")
+                if mc is not None:
+                    return float(mc.predict([p])[0])
         key = f"{stat}_{'map' if n_maps == 1 else 'series'}"
         if t3 and self.t3_validated(stat, n_maps):
             key = f"t3_{key}"
         c = self.calibrators.get(key)
         return float(c.predict([p])[0]) if c is not None else float(p)
 
-    def market_validated(self, stat):
-        """A real-line market calibrator for this stat passed the chronological held-out check."""
-        return bool(self.art.get("market_cal", {}).get("validated", {}).get(stat)) and f"market_{stat}" in self.calibrators
+    def market_validated(self, stat, source=None):
+        """A real-line market calibrator for this stat (or source+stat) passed the chronological held-out check."""
+        key = f"{str(source).lower()}_{stat}" if source else stat
+        return bool(self.art.get("market_cal", {}).get("validated", {}).get(key)) and f"market_{key}" in self.calibrators
 
     def t3_validated(self, stat, n_maps):
         """A tier-3 calibrator for this market passed the held-out check (training/tier3.py)."""
@@ -524,7 +530,7 @@ class Predictor:
                 p_over_raw = float(pmf[k > ln.line].sum())
                 p_push = float(pmf[k == ln.line].sum())
                 t3 = id(ln) in t3_lines
-                p_over = self.m.calibrate(ln.stat, len(ln.maps), p_over_raw, t3)
+                p_over = self.m.calibrate(ln.stat, len(ln.maps), p_over_raw, t3, source=ln.source)
                 p_under = max(0.0, 1 - p_over - p_push)
                 f = Fi.loc[pid]
                 be_over = single_breakeven(ln.source, ln.over_decimal, self.payouts)

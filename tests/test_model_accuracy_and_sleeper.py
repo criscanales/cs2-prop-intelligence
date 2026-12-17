@@ -202,4 +202,82 @@ def test_fetch_sleeper_map_and_slate_payload(tmp_path: Path, monkeypatch):
     row = payload["lines"][0]
     assert row["sleeper_line"] == 14.5
     assert row["sleeper_diff"] == -1.0
+    assert row["sleeper_soft_edge"] == 1.0
     assert "SL 14.5" in row["also_on"]
+
+
+def test_source_specific_market_calibration_routing():
+    from cs2model.inference.predict import Models
+
+    class _Const:
+        def __init__(self, v):
+            self.v = v
+
+        def predict(self, xs):
+            return [self.v for _ in xs]
+
+    m = Models(
+        kills=None,
+        hs=None,
+        calibrators={
+            "kills_series": _Const(0.70),
+            "market_kills": _Const(0.55),
+            "market_prizepicks_kills": _Const(0.61),
+        },
+        art={"market_cal": {"validated": {"kills": True, "prizepicks_kills": True, "underdog_kills": False}}},
+        version="test",
+    )
+    assert m.calibrate("kills", 2, 0.72, t3=False, source="prizepicks") == 0.61
+    assert m.calibrate("kills", 2, 0.72, t3=False, source="underdog") == 0.55
+    assert m.calibrate("kills", 2, 0.72, t3=False) == 0.55
+    assert m.calibrate("kills", 2, 0.72, t3=True, source="prizepicks") == 0.70
+
+
+def test_opp_adj_kpr_and_kill_share_leak_free():
+    from cs2model.features.build import FEATURES, build_features
+
+    for col in ("kpr_opp_adj_20", "opp_elo_avg_20", "kill_share_20", "hspr_shrunk"):
+        assert col in FEATURES
+
+    base_rows = []
+    for gid, d in [(1, "2026-01-01T12:00:00Z"), (2, "2026-01-02T12:00:00Z")]:
+        for pid, tid, oid, k, hs in [
+            (10, 1, 2, 20, 10), (11, 1, 2, 15, 7),
+            (20, 2, 1, 14, 6), (21, 2, 1, 12, 5),
+        ]:
+            base_rows.append({
+                "date": d, "game_id": gid, "match_id": gid, "map_number": 1, "map_name": "de_mirage",
+                "bo_type": 3, "tier": "a", "event_type": "lan",
+                "player_id": pid, "player": f"p{pid}", "team_id": tid, "team": f"t{tid}",
+                "opp_id": oid, "opponent": f"t{oid}",
+                "kills": k, "deaths": 12, "headshots": hs, "first_kills": 2, "first_deaths": 2,
+                "rounds": 20, "won": 1 if tid == 1 else 0, "rating": 1.1, "adr": 80.0, "kast": 0.72,
+            })
+    df1 = pd.DataFrame(base_rows)
+    df2 = df1.copy()
+    df2.loc[(df2.game_id == 2) & (df2.player_id == 10), "kills"] = 45
+    f1 = build_features(df1)
+    f2 = build_features(df2)
+    r1 = f1[(f1.game_id == 2) & (f1.player_id == 10)].iloc[0]
+    r2 = f2[(f2.game_id == 2) & (f2.player_id == 10)].iloc[0]
+    for col in ("kpr_opp_adj_20", "opp_elo_avg_20", "kill_share_20", "hspr_shrunk"):
+        assert r1[col] == r2[col], f"{col} leaked current-map kills!"
+        assert pd.notna(r1[col])
+
+
+def test_log_preds_persists_sleeper_columns(tmp_path, monkeypatch):
+    from cs2model.tracking import store
+
+    monkeypatch.setattr(store, "_gate", lambda *a, **k: (12345, "scheduled"))
+    con = store.connect(tmp_path / "t.db")
+    slate = pd.DataFrame([{
+        "source": "underdog", "player": "Temny Prince", "team": "XMETA", "opponent": "VELQOR",
+        "team_id": 1, "opp_id": 2, "stat": "headshots", "maps": (1, 2),
+        "start_time": "2099-01-01T12:00:00+00:00", "line": 17.5, "odds_type": "standard",
+        "model_mean": 21.0, "p_over": 0.57, "p_over_raw": 0.65, "t3": False,
+        "sleeper_line": 18.5, "sleeper_p_over": 0.52,
+    }])
+    store.log_preds(slate, con=con, status=None)
+    row = con.execute("SELECT sleeper_line, sleeper_p_over FROM preds").fetchone()
+    con.close()
+    assert row == (18.5, 0.52)

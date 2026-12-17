@@ -19,7 +19,9 @@ ELO_K = 24.0
 
 PLAYER_FEATURES = (
     [f"{s}_{w}" for w in WINDOWS for s in ("kpr", "hs_pct", "rating", "adr", "kast", "open_rate", "fk_share")]
-    + ["kpr_ewm", "hs_pct_ewm", "rating_ewm", "kpr_shrunk", "hs_pct_shrunk", "n_maps", "kills_sd_20",
+    + ["kpr_ewm", "hs_pct_ewm", "rating_ewm", "kpr_shrunk", "hs_pct_shrunk", "hspr_shrunk",
+       "kpr_opp_adj_20", "opp_elo_avg_20", "kill_share_20",
+       "n_maps", "kills_sd_20",
        "map_kpr", "map_n", "tenure", "days_rest", "maps_7d", "role_shift", "rounds_20", "awp_share"]
 )
 TEAM_FEATURES = ["team_elo", "opp_elo", "elo_diff", "p_win_elo", "team_pace", "opp_pace", "exp_rounds",
@@ -80,6 +82,7 @@ def _player_features(df: pd.DataFrame) -> pd.DataFrame:
     k20, r20, h20 = _roll_sum(g, "kills", 20), _roll_sum(g, "rounds", 20), _roll_sum(g, "headshots", 20)
     df["kpr_shrunk"] = (k20.fillna(0) + 120 * PRIOR_KPR) / (r20.fillna(0) + 120)
     df["hs_pct_shrunk"] = (h20.fillna(0) + 40 * PRIOR_HS) / (k20.fillna(0) + 40)
+    df["hspr_shrunk"] = (h20.fillna(0) + 120 * PRIOR_KPR * PRIOR_HS) / (r20.fillna(0) + 120)
     df["kills_sd_20"] = _grp_roll(g, "kills", 20, "std", 3)
     df["rounds_20"] = _grp_roll(g, "rounds", 20, "mean")
     df["role_shift"] = (df["fk_share_5"] - df["fk_share_20"]).abs()
@@ -221,6 +224,18 @@ def build_features(hist: pd.DataFrame, future: pd.DataFrame | None = None) -> pd
                      ("map_dpr", "opp_map_dpr"), ("map_wr", "opp_map_wr"), ("new_players", "opp_new_players")]:
         h[dst] = tf[src].reindex(key_opp).values
     h["opp_elo"] = h["opp_elo"].fillna(1500.0)
+    # Leak-free opponent-Elo-adjusted KPR and teammate kill-share (strictly lagged per player)
+    h["_team_kills_map"] = tf["team_kills"].reindex(key_team).values
+    h["_adj_kills"] = h["kills"] * np.clip(1.0 + (h["opp_elo"] - 1500.0) / 800.0, 0.75, 1.25)
+    gp = h.groupby("player_id", sort=False)
+    ak20 = _roll_sum(gp, "_adj_kills", 20)
+    r20_p = _roll_sum(gp, "rounds", 20)
+    k20_p = _roll_sum(gp, "kills", 20)
+    tk20 = _roll_sum(gp, "_team_kills_map", 20)
+    h["kpr_opp_adj_20"] = (ak20.fillna(0) + 120 * PRIOR_KPR) / (r20_p.fillna(0) + 120)
+    h["opp_elo_avg_20"] = _grp_roll(gp, "opp_elo", 20, "mean")
+    h["kill_share_20"] = (k20_p.fillna(0) + 60 * 0.20) / (tk20.fillna(0) + 60)
+    h.drop(columns=["_team_kills_map", "_adj_kills"], inplace=True)
     h["elo_diff"] = h["team_elo"] - h["opp_elo"]
     h["p_win_elo"] = 1 / (1 + 10 ** (-h["elo_diff"] / 400))
     if "p_win_market" in h:
