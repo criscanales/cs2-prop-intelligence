@@ -8,6 +8,11 @@ min_edge: 0.02            # model P(side) - breakeven (Tier C floor, calibrated 
 tier_b_edge: 0.03         # Tier B calibrated edge floor
 tier_a_edge: 0.045        # Tier A calibrated edge floor
 kills_under_edge_bump: 0.02  # extra required edge on kills unders (historically weakest side)
+stale_player_days: 21        # days off threshold for stale-player guard
+stale_player_gap: 0.25       # |model mean / line - 1| above this after stale_player_days => excluded
+m12_kills_anchor_alpha: 0.50 # Maps 1+2 kills match-level anchor weight toward league_avg (0 disables)
+m12_kills_anchor_beta: 0.80  # share of player diff from match mean preserved in Maps 1+2 anchor
+m12_kills_league_avg: 29.0   # empirical Maps 1+2 kills per player league mean
 min_maps: 15              # minimum prior maps for a player
 max_line_gap: 0.35        # |model mean / line - 1| above this => flagged as suspicious, excluded
 line_move_flag: 1.5       # line moved this many kills/HS since first seen => flagged

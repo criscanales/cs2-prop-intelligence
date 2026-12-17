@@ -567,9 +567,19 @@ def t3_reliability(con=None):
 
 
 def first_line(con, source, player, stat, maps, start_time):
+    m = _maps(maps)
     r = con.execute("SELECT line FROM line_snapshots WHERE source=? AND player=? AND stat=? AND maps=? "
-                    "AND start_time IS ? ORDER BY ts LIMIT 1", (source, player, stat, _maps(maps), start_time)).fetchone()
-    return r[0] if r else None
+                    "AND start_time IS ? ORDER BY ts LIMIT 1", (source, player, stat, m, start_time)).fetchone()
+    if r:
+        return r[0]
+    if start_time:
+        day = str(start_time)[:10]
+        r2 = con.execute("SELECT line FROM line_snapshots WHERE source=? AND player=? AND stat=? AND maps=? "
+                         "AND substr(start_time, 1, 10) = ? ORDER BY ts LIMIT 1",
+                         (source, player, stat, m, day)).fetchone()
+        if r2:
+            return r2[0]
+    return None
 
 
 def log_picks(df: pd.DataFrame, con=None, status=_FETCH):

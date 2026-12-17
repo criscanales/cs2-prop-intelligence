@@ -523,8 +523,24 @@ class Predictor:
                 self.map_odds_log.append(map_odds_record(
                     odds, a, c["b"], self.tnames.get(a), self.tnames.get(c["b"]), st0, c["best_of"], p_map, p_series, p_m3,
                     self.m.version, any(id(ln) in t3_lines for ln, _, _ in c["lns"])))
+            m12_alpha = float(self.settings.get("m12_kills_anchor_alpha", 0.0))
+            m12_beta = float(self.settings.get("m12_kills_anchor_beta", 0.80))
+            m12_avg = float(self.settings.get("m12_kills_league_avg", 29.0))
+            m12_means = {}
+            if m12_alpha > 0:
+                raw_m12 = {}
+                for ln0, pid0, _ in c["lns"]:
+                    if ln0.stat == "kills" and tuple(ln0.maps) == (1, 2) and str(pid0) not in raw_m12:
+                        p0 = out["pmfs"][(str(pid0), "kills", (1, 2))]
+                        raw_m12[str(pid0)] = float(np.arange(len(p0)) @ p0)
+                if len(raw_m12) >= 6:
+                    mm = float(np.mean(list(raw_m12.values())))
+                    for pk0, rm0 in raw_m12.items():
+                        m12_means[pk0] = (1.0 - m12_alpha) * mm + m12_alpha * m12_avg + m12_beta * (rm0 - mm)
             for ln, pid, tid in c["lns"]:
                 pmf = out["pmfs"][(str(pid), ln.stat, tuple(ln.maps))]
+                if ln.stat == "kills" and tuple(ln.maps) == (1, 2) and str(pid) in m12_means:
+                    pmf = _rescale_pmf(pmf, m12_means[str(pid)])
                 k = np.arange(len(pmf))
                 cdf = np.cumsum(pmf)
                 p_over_raw = float(pmf[k > ln.line].sum())
@@ -553,6 +569,7 @@ class Predictor:
                     "p_push": p_push, "p_side": c_over if side == "over" else c_under, "breakeven": be_over if side == "over" else be_under,
                     "be_over": be_over, "be_under": np.nan if ln.over_only else be_under,
                     "n_maps": int(f.n_maps), "tenure": int(f.tenure), "role_shift": float(f.role_shift) if f.role_shift == f.role_shift else 0.0,
+                    "days_rest": float(f.days_rest) if "days_rest" in f.index and pd.notna(f.days_rest) else np.nan,
                     "kpr_10": float(f.kpr_10) if f.kpr_10 == f.kpr_10 else np.nan, "hs_pct_10": float(f.hs_pct_10) if f.hs_pct_10 == f.hs_pct_10 else np.nan,
                     "opp_dpr": float(f.opp_dpr) if f.opp_dpr == f.opp_dpr else np.nan,
                     "p_map_win": float(np.mean([p_map[j] if tid == a else 1 - p_map[j] for j in p_map])),
@@ -728,10 +745,31 @@ def _thin(hit, p_target, rng):
     return hit
 
 
+def _rescale_pmf(pmf: np.ndarray, target_mean: float) -> np.ndarray:
+    """Smoothly rescale a nonnegative discrete count PMF to target_mean via CDF interpolation."""
+    k = np.arange(len(pmf), dtype=float)
+    cur = float(k @ pmf)
+    if cur <= 1e-6 or target_mean <= 1e-6 or abs(target_mean - cur) < 1e-4:
+        return pmf
+    scale = target_mean / cur
+    cdf = np.cumsum(pmf)
+    hi = max(len(pmf), int(np.ceil(len(pmf) * max(1.0, scale))) + 4)
+    grid = np.arange(hi, dtype=float)
+    cdf_new = np.interp((grid + 0.5) / scale, k + 0.5, cdf, left=0.0, right=1.0)
+    cdf_new[-1] = 1.0
+    out = np.diff(np.concatenate([[0.0], cdf_new]))
+    out = np.clip(out, 0.0, 1.0)
+    s = out.sum()
+    return out / s if s > 0 else pmf
+
+
 def apply_rules(s: pd.DataFrame, st, con=None) -> pd.DataFrame:
     """Exclusions, line-movement checks, confidence tiers and one-line reasons."""
     from ..tracking.store import first_line
     flags, tiers, reasons, why = [], [], [], []
+    open_lines, line_moves, steam_dirs, shaded_unders = [], [], [], []
+    stale_days = float(st.get("stale_player_days", 21))
+    stale_gap = float(st.get("stale_player_gap", 0.25))
     for _, r in s.iterrows():
         f = []
         if r.n_maps < st["min_maps"]:
@@ -740,16 +778,42 @@ def apply_rules(s: pd.DataFrame, st, con=None) -> pd.DataFrame:
             f.append("stand-in / new to team")
         if r.role_shift > st["role_shift_flag"]:
             f.append("recent role change")
-        if r.line > 0 and abs(r.model_mean / r.line - 1) > st["max_line_gap"]:
+        rel_gap = abs(r.model_mean / r.line - 1) if r.line > 0 else 0.0
+        if r.line > 0 and rel_gap > st["max_line_gap"]:
             f.append("model far from line (news?)")
+        dr = r.get("days_rest", np.nan)
+        if pd.notna(dr) and float(dr) > stale_days and rel_gap > stale_gap:
+            f.append(f"stale player ({int(round(float(dr)))}d off, large line gap)")
+        fl, lm, sdir = np.nan, np.nan, ""
         if con is not None:
-            fl = first_line(con, r.source, r.player, r.stat, r.maps, r.start_time.isoformat() if r.start_time else None)
-            if fl is not None and abs(r.line - fl) >= st["line_move_flag"]:
-                moved_against = (r.line - fl) * (1 if r.side == "over" else -1) > 0
-                f.append(f"line moved {fl}->{r.line}" + (" against model" if moved_against else ""))
+            fl0 = first_line(con, r.source, r.player, r.stat, r.maps, r.start_time.isoformat() if r.start_time else None)
+            if fl0 is not None:
+                fl = float(fl0)
+                lm = round(float(r.line) - fl, 2)
+                if abs(lm) >= 0.5:
+                    moved_against = lm * (1 if r.side == "over" else -1) > 0
+                    sdir = "against" if moved_against else "with"
+                if abs(lm) >= st["line_move_flag"]:
+                    moved_against = lm * (1 if r.side == "over" else -1) > 0
+                    f.append(f"line moved {fl0}->{r.line}" + (" against model" if moved_against else ""))
+        open_lines.append(fl)
+        line_moves.append(lm)
+        steam_dirs.append(sdir)
+        maps_t = tuple(r.maps) if isinstance(r.maps, (list, tuple)) else tuple(
+            int(x) for x in str(r.maps).replace("+", ",").split(",") if x.strip().isdigit()
+        )
+        is_shaded_under = bool(
+            r.stat == "kills" and maps_t == (1, 2) and r.side == "under"
+            and float(r.line) >= 30.0 and (float(r.line) - float(r.model_mean)) >= 2.0
+        )
+        shaded_unders.append(is_shaded_under)
         flags.append("; ".join(f))
         t3, t3_ok = r.get("t3") is True or r.get("t3") == 1, r.get("t3_validated") is True or r.get("t3_validated") == 1
-        ku_bump = float(st.get("kills_under_edge_bump", 0.0)) if (r.stat == "kills" and r.side == "under") else 0.0
+        ku_bump = (
+            float(st.get("kills_under_edge_bump", 0.0))
+            if (r.stat == "kills" and r.side == "under" and not is_shaded_under)
+            else 0.0
+        )
         min_edge = (float(st.get("tier3_min_edge", 0.06)) if t3 else float(st["min_edge"])) + ku_bump
         tier_a_edge = float(st.get("tier_a_edge", 0.06)) + ku_bump
         tier_b_edge = float(st.get("tier_b_edge", 0.04)) + ku_bump
@@ -784,5 +848,7 @@ def apply_rules(s: pd.DataFrame, st, con=None) -> pd.DataFrame:
                        + (f" · tier 3, capped at {cap}" if t3 else ""))
     s = s.copy()
     s["flags"], s["tier"], s["reason"], s["why"] = flags, tiers, reasons, why
+    s["opening_line"], s["line_move"], s["steam_dir"] = open_lines, line_moves, steam_dirs
+    s["shaded_high_under"] = shaded_unders
     s["plus_ev"] = s.tier != "-"
     return s

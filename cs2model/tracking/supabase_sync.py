@@ -672,6 +672,11 @@ def build_slate_payload(out_dir: Path = OUT_DIR, db_path: Path = DB_PATH, maps_c
             "ev": p.get("ev"),
             "tier": p.get("tier") or "",
             "n_maps": p.get("n_maps"),
+            "days_rest": p.get("days_rest"),
+            "opening_line": p.get("opening_line"),
+            "line_move": p.get("line_move"),
+            "steam_dir": p.get("steam_dir") or "",
+            "shaded_high_under": bool(p.get("shaded_high_under")) if p.get("shaded_high_under") is not None else False,
             "flags": p.get("flags") or "",
             "reason": p.get("reason") or "",
             "start_time": p.get("start_time") or "",
@@ -714,6 +719,9 @@ def build_slate_payload(out_dir: Path = OUT_DIR, db_path: Path = DB_PATH, maps_c
                 ]
                 if others:
                     r["also_on"] = ", ".join(others)
+                r["_book_lines"] = [float(o["line"]) for o in grp if o.get("line") is not None]
+        else:
+            grp[0]["_book_lines"] = [float(grp[0]["line"])] if grp[0].get("line") is not None else []
 
     try:
         from ..scraper.lines import fetch_sleeper_map, match_sleeper_line
@@ -721,27 +729,34 @@ def build_slate_payload(out_dir: Path = OUT_DIR, db_path: Path = DB_PATH, maps_c
     except Exception:
         sleeper_map = {}
 
-    if sleeper_map:
-        for r in merged:
+    for r in merged:
+        bl = list(r.pop("_book_lines", []))
+        if sleeper_map:
             ml = str(r.get("maps_label") or "")
             nums = tuple(int(x) for x in re.findall(r"\d", ml))
-            if not nums:
-                continue
-            sl = match_sleeper_line(
-                sleeper_map, r["player"], str(r.get("stat") or "kills"), nums, str(r.get("opponent") or "")
+            sl = (
+                match_sleeper_line(
+                    sleeper_map, r["player"], str(r.get("stat") or "kills"), nums, str(r.get("opponent") or "")
+                )
+                if nums
+                else None
             )
-            if not sl:
-                continue
-            r["sleeper_line"] = sl["line"]
-            r["sleeper_p_over"] = sl["p_over"]
-            r["sleeper_diff"] = round(float(r["line"]) - float(sl["line"]), 2)
-            r["sleeper_soft_edge"] = round(
-                (float(sl["line"]) - float(r["line"])) if str(r.get("side") or "").upper() == "OVER"
-                else (float(r["line"]) - float(sl["line"])),
-                2,
-            )
-            sl_tag = f"SL {sl['line']:g}"
-            r["also_on"] = f"{r['also_on']}, {sl_tag}" if r.get("also_on") else sl_tag
+            if sl:
+                r["sleeper_line"] = sl["line"]
+                r["sleeper_p_over"] = sl["p_over"]
+                r["sleeper_diff"] = round(float(r["line"]) - float(sl["line"]), 2)
+                r["sleeper_soft_edge"] = round(
+                    (float(sl["line"]) - float(r["line"])) if str(r.get("side") or "").upper() == "OVER"
+                    else (float(r["line"]) - float(sl["line"])),
+                    2,
+                )
+                sl_tag = f"SL {sl['line']:g}"
+                r["also_on"] = f"{r['also_on']}, {sl_tag}" if r.get("also_on") else sl_tag
+                bl.append(float(sl["line"]))
+        if len(bl) >= 2:
+            bl.sort()
+            mid = len(bl) // 2
+            r["consensus_line"] = round(bl[mid] if len(bl) % 2 else (bl[mid - 1] + bl[mid]) / 2.0, 2)
 
     return {
         "file": latest.name,
