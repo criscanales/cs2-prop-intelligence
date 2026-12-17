@@ -281,3 +281,65 @@ def test_log_preds_persists_sleeper_columns(tmp_path, monkeypatch):
     row = con.execute("SELECT sleeper_line, sleeper_p_over FROM preds").fetchone()
     con.close()
     assert row == (18.5, 0.52)
+
+
+def test_rescale_pmf_preserves_mass_and_hits_target_mean():
+    from cs2model.inference.predict import _rescale_pmf
+
+    k = np.arange(80, dtype=float)
+    pmf = np.exp(-0.5 * ((k - 32.0) / 5.0) ** 2)
+    pmf /= pmf.sum()
+    rescaled = _rescale_pmf(pmf, 29.0)
+    assert np.isclose(rescaled.sum(), 1.0, atol=1e-6)
+    assert (rescaled >= 0).all()
+    new_mean = float(np.arange(len(rescaled)) @ rescaled)
+    assert abs(new_mean - 29.0) < 0.15
+
+
+def test_apply_rules_stale_player_line_move_and_shaded_under(tmp_path):
+    from cs2model.inference.predict import apply_rules
+    from cs2model.tracking import store
+
+    con = store.connect(tmp_path / "s.db")
+    con.execute(
+        "INSERT INTO line_snapshots (ts, source, player, team, opponent, stat, maps, line, start_time) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ("2026-12-17T10:00:00+00:00", "underdog", "donk", "Spirit", "NAVI", "kills", "1+2", 31.5, "2026-12-17T18:00:00+00:00"),
+    )
+    con.commit()
+
+    st = {
+        "min_maps": 15, "standin_tenure": 3, "role_shift_flag": 0.18, "max_line_gap": 0.35,
+        "line_move_flag": 1.5, "min_edge": 0.02, "tier_b_edge": 0.03, "tier_a_edge": 0.045,
+        "kills_under_edge_bump": 0.02, "stale_player_days": 21, "stale_player_gap": 0.25,
+    }
+    base = {
+        "source": "underdog", "team": "Spirit", "opponent": "NAVI", "stat": "kills", "maps": (1, 2),
+        "start_time": pd.Timestamp("2026-12-17T18:00:00+00:00"), "side": "under", "p_side": 0.58,
+        "breakeven": 0.545, "edge": 0.035, "n_maps": 40, "tenure": 20, "role_shift": 0.02,
+        "kpr_10": 0.72, "hs_pct_10": 0.52, "opp_dpr": 0.68, "p_map_win": 0.5, "p_ot": 0.15,
+        "p_map3": 0.3, "odds_source": "pinnacle", "t3": False, "t3_validated": False, "team_maps": 40,
+    }
+    df = pd.DataFrame([
+        # 1) Shaded high UNDER (line 32.0, model 29.0, moved +0.5 from 31.5 -> steam with UNDER)
+        {**base, "player": "donk", "line": 32.0, "model_mean": 29.0, "days_rest": 5.0},
+        # 2) Regular low-line kills UNDER (line 26.5 -> still needs kills_under_edge_bump +2% => excluded at 3.5% edge)
+        {**base, "player": "chopper", "line": 26.5, "model_mean": 25.0, "days_rest": 5.0},
+        # 3) Stale player (>21d off and >25% line gap => flagged & excluded)
+        {**base, "player": "rusty", "line": 20.0, "model_mean": 26.0, "side": "over", "days_rest": 35.0, "edge": 0.08},
+    ])
+    out = apply_rules(df, st, con=con)
+    con.close()
+
+    # Row 0: shaded high under lifts the +2% kills_under_edge_bump -> Tier B, steam tracked
+    assert out.loc[0, "shaded_high_under"] == True
+    assert out.loc[0, "tier"] == "B"
+    assert out.loc[0, "opening_line"] == 31.5
+    assert out.loc[0, "line_move"] == 0.5
+    assert out.loc[0, "steam_dir"] == "with"  # moved UP 31.5->32.0: better number for UNDER
+    # Row 1: regular kills under at 3.5% edge < 4.0% (min_edge 2% + 2% bump) -> excluded
+    assert out.loc[1, "shaded_high_under"] == False
+    assert out.loc[1, "tier"] == "-"
+    # Row 2: stale player flagged and excluded
+    assert "stale player" in out.loc[2, "flags"]
+    assert out.loc[2, "tier"] == "-"
