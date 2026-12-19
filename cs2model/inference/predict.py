@@ -290,7 +290,10 @@ class Predictor:
         tnames = self.tnames
         odds = _find_odds(books, tnames.get(a), tnames.get(b))
         bo = max(max(x.maps) for x, _, _ in lns)
-        best_of = odds.best_of if odds else (3 if bo <= 3 else 5)
+        has_m123 = any(tuple(x.maps) == (1, 2, 3) for x, _, _ in lns)
+        best_of = odds.best_of if odds else (5 if (has_m123 or bo > 3) else 3)
+        if has_m123 and best_of < 5:
+            best_of = 5
         p_map = {}
         if odds:
             flip = team_similarity(odds.team1, tnames[a]) < team_similarity(odds.team2, tnames[a])

@@ -556,6 +556,43 @@ def _build_player_profiles(lines: list[dict[str, Any]], maps_csv: Path = MAPS_CS
             })
         recent_series.sort(key=lambda x: x["date"], reverse=True)
 
+        recent_bo5 = []
+        for mrows in by_match.values():
+            mrows_sorted = sorted(mrows, key=lambda x: x.get("map_number") or 99)
+            m123 = [x for x in mrows_sorted if (x.get("map_number") or 0) in (1, 2, 3)]
+            if len(m123) < 3:
+                m123 = mrows_sorted[:3]
+            if len(m123) < 3:
+                continue
+            ks = [x["kills"] for x in m123 if x["kills"] is not None]
+            hss = [x["headshots"] for x in m123 if x["headshots"] is not None]
+            rds = [x["rounds"] for x in m123 if x["rounds"]]
+            adrs = [x["adr"] for x in m123 if x["adr"] is not None]
+            wons = [int(x["won"]) for x in m123 if x.get("won") is not None]
+            tot_k = int(sum(ks)) if len(ks) == 3 else None
+            tot_hs = int(sum(hss)) if len(hss) == 3 else None
+            tot_r = sum(rds) if rds else 0
+            recent_bo5.append({
+                "date": m123[0]["date"],
+                "opponent": m123[0]["opponent"],
+                "maps": " + ".join(x["map"][:3] for x in m123),
+                "maps_won": sum(wons) if len(wons) == 3 else None,
+                "kills": tot_k,
+                "m1_kills": int(m123[0]["kills"]) if m123[0]["kills"] is not None else None,
+                "m2_kills": int(m123[1]["kills"]) if m123[1]["kills"] is not None else None,
+                "m3_kills": int(m123[2]["kills"]) if m123[2]["kills"] is not None else None,
+                "headshots": tot_hs,
+                "m1_headshots": int(m123[0]["headshots"]) if m123[0]["headshots"] is not None else None,
+                "m2_headshots": int(m123[1]["headshots"]) if m123[1]["headshots"] is not None else None,
+                "m3_headshots": int(m123[2]["headshots"]) if m123[2]["headshots"] is not None else None,
+                "high_round": any(x["rounds"] is not None and x["rounds"] >= 24 for x in m123),
+                "blowout": any(x["rounds"] is not None and x["rounds"] <= 18 for x in m123),
+                "adr": round(sum(adrs) / len(adrs), 1) if adrs else None,
+                "kpr": round(tot_k / tot_r, 2) if tot_k is not None and tot_r > 0 else None,
+                "event_type": m123[0].get("event_type") or "",
+            })
+        recent_bo5.sort(key=lambda x: x["date"], reverse=True)
+
         profiles[pl] = {
             "l5": _summarize_rows(rows[:5]),
             "l10": _summarize_rows(rows[:10]),
@@ -565,6 +602,7 @@ def _build_player_profiles(lines: list[dict[str, Any]], maps_csv: Path = MAPS_CS
             "map_pool": map_pool,
             "recent_maps": recent_maps,
             "recent_series": recent_series[:20],
+            "recent_bo5": recent_bo5[:20],
             "opp_splits": opp_splits,
         }
     return profiles
