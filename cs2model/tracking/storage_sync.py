@@ -114,6 +114,40 @@ def upload_object(url: str, key: str, bucket: str, name: str, data: bytes) -> No
     log.info("Uploaded %s/%s (%.2f MB)", bucket, name, len(data) / (1024 * 1024))
 
 
+def head_etag(url: str, key: str, bucket: str, name: str) -> str | None:
+    """Return remote ETag via zero-body HEAD request, or None if unavailable."""
+    headers = {"Authorization": f"Bearer {key}", "apikey": key}
+    req = urllib.request.Request(
+        f"{url}/storage/v1/object/{bucket}/{name}", headers=headers, method="HEAD"
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            etag = (resp.headers.get("ETag") or "").strip().strip('"')
+            return etag or None
+    except Exception:
+        return None
+
+
+def _write_etag(path: Path, etag: str | None) -> None:
+    if not etag:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(etag, encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _read_etag(path: Path) -> str | None:
+    try:
+        if path.is_file():
+            val = path.read_text(encoding="utf-8").strip().strip('"')
+            return val or None
+    except Exception:
+        pass
+    return None
+
+
 def download_object(url: str, key: str, bucket: str, name: str) -> bytes | None:
     try:
         raw = _req("GET", f"{url}/storage/v1/object/{bucket}/{name}", key, timeout=300)
@@ -154,7 +188,7 @@ def _pack_models(models_dir: Path) -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz", compresslevel=6) as tf:
         for p in sorted(models_dir.iterdir()):
-            if p.is_file():
+            if p.is_file() and not p.name.startswith("."):
                 tf.add(p, arcname=p.name)
     return buf.getvalue()
 
@@ -220,8 +254,11 @@ def push_state(
     if maps_path.is_file():
         upload_object(url, key, bucket, "player_maps.csv.gz", _gzip_file(maps_path))
 
-    if include_models and models_dir.is_dir() and any(models_dir.iterdir()):
+    if include_models and models_dir.is_dir() and any(
+        p.is_file() and not p.name.startswith(".") for p in models_dir.iterdir()
+    ):
         upload_object(url, key, bucket, "models.tar.gz", _pack_models(models_dir))
+        _write_etag(models_dir / ".models_etag", head_etag(url, key, bucket, "models.tar.gz"))
 
     if any((data_dir / f).is_file() for f in META_FILES):
         upload_object(url, key, bucket, "meta.tar.gz", _pack_meta(data_dir))
@@ -234,29 +271,54 @@ def pull_state(
     data_dir: Path = DATA_DIR,
     models_dir: Path = MODELS_DIR,
     include_models: bool = True,
+    only_if_missing: bool = False,
 ) -> bool:
-    """Download and atomically unpack KPR Lab state from private Supabase Storage bucket."""
+    """Download and atomically unpack KPR Lab state from private Supabase Storage bucket.
+
+    When ``only_if_missing=True`` (used after restoring a GitHub Actions cache),
+    files already present on disk are not re-downloaded from Supabase Storage,
+    and ``models.tar.gz`` is only downloaded if missing or its remote ETag changed
+    via a zero-body HEAD request.
+    """
     cfg = _storage_config()
     if not cfg:
         return False
     url, key, bucket = cfg
 
-    raw_db = download_object(url, key, bucket, "tracking.db.gz")
-    if raw_db:
-        _atomic_gunzip(raw_db, data_dir / "tracking.db")
+    if not only_if_missing or not (data_dir / "tracking.db").is_file():
+        raw_db = download_object(url, key, bucket, "tracking.db.gz")
+        if raw_db:
+            _atomic_gunzip(raw_db, data_dir / "tracking.db")
+    else:
+        log.info("Skipping tracking.db.gz download (already present locally)")
 
-    raw_maps = download_object(url, key, bucket, "player_maps.csv.gz")
-    if raw_maps:
-        _atomic_gunzip(raw_maps, data_dir / "player_maps.csv")
+    if not only_if_missing or not (data_dir / "player_maps.csv").is_file():
+        raw_maps = download_object(url, key, bucket, "player_maps.csv.gz")
+        if raw_maps:
+            _atomic_gunzip(raw_maps, data_dir / "player_maps.csv")
+    else:
+        log.info("Skipping player_maps.csv.gz download (already present locally)")
 
     if include_models:
-        raw_models = download_object(url, key, bucket, "models.tar.gz")
-        if raw_models:
-            _safe_extract_tar(raw_models, models_dir)
+        etag_file = models_dir / ".models_etag"
+        remote_etag = head_etag(url, key, bucket, "models.tar.gz")
+        local_etag = _read_etag(etag_file)
+        has_models = (models_dir / "kills_lgbm.txt").is_file()
+        if only_if_missing and has_models and remote_etag and local_etag == remote_etag:
+            log.info("Skipping models.tar.gz download (ETag %s unchanged)", remote_etag)
+        else:
+            raw_models = download_object(url, key, bucket, "models.tar.gz")
+            if raw_models:
+                _safe_extract_tar(raw_models, models_dir)
+                _write_etag(etag_file, remote_etag)
 
-    raw_meta = download_object(url, key, bucket, "meta.tar.gz")
-    if raw_meta:
-        _safe_extract_tar(raw_meta, data_dir)
+    has_meta = any((data_dir / f).is_file() for f in META_FILES)
+    if not only_if_missing or not has_meta:
+        raw_meta = download_object(url, key, bucket, "meta.tar.gz")
+        if raw_meta:
+            _safe_extract_tar(raw_meta, data_dir)
+    else:
+        log.info("Skipping meta.tar.gz download (already present locally)")
 
     return True
 
@@ -294,7 +356,10 @@ def push_models(*, models_dir: Path = MODELS_DIR) -> bool:
         return False
     url, key, bucket = cfg
     ensure_bucket(url, key, bucket)
-    if not models_dir.is_dir() or not any(models_dir.iterdir()):
+    if not models_dir.is_dir() or not any(
+        p.is_file() and not p.name.startswith(".") for p in models_dir.iterdir()
+    ):
         return False
     upload_object(url, key, bucket, "models.tar.gz", _pack_models(models_dir))
+    _write_etag(models_dir / ".models_etag", head_etag(url, key, bucket, "models.tar.gz"))
     return True

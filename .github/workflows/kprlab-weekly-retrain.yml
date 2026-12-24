@@ -33,11 +33,45 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt "pandas>=2.0,<3" "scikit-learn==1.7.2" "psycopg[binary]>=3.1"
 
-      - name: Pull state from Supabase Storage
-        run: python -m cs2model.cli cloud-pull
+      - name: Restore state from GitHub Actions cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data/tracking.db
+            data/player_maps.csv
+            data/team_logos.json
+            data/player_photos.json
+            data/player_roles.json
+            data/pinnacle_last_good.json
+            data/manifest.json
+            data/discord_sent.json
+            data/discord_results_sent.json
+            models
+          key: kprlab-state-${{ github.run_id }}
+          restore-keys: |
+            kprlab-state-
+
+      - name: Pull missing state from Supabase Storage
+        run: python -m cs2model.cli cloud-pull --only-if-missing
 
       - name: Retrain CS2 models and real-line calibrators
         run: python -m cs2model.cli train
 
       - name: Push updated models to Supabase Storage
         run: python -m cs2model.cli cloud-push
+
+      - name: Save updated state to GitHub Actions cache
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data/tracking.db
+            data/player_maps.csv
+            data/team_logos.json
+            data/player_photos.json
+            data/player_roles.json
+            data/pinnacle_last_good.json
+            data/manifest.json
+            data/discord_sent.json
+            data/discord_results_sent.json
+            models
+          key: kprlab-state-${{ github.run_id }}
