@@ -5,6 +5,12 @@ on:
     # Run every 30 minutes 24/7 (free unlimited minutes on public repo)
     - cron: "*/30 * * * *"
   workflow_dispatch:
+    inputs:
+      force_cloud_pull:
+        description: "Force full pull from Supabase Storage instead of GitHub Actions cache"
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: kprlab-cron
@@ -36,8 +42,32 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt "pandas>=2.0,<3" "scikit-learn==1.7.2" "psycopg[binary]>=3.1"
 
-      - name: Pull state from Supabase Storage
-        run: python -m cs2model.cli cloud-pull
+      - name: Restore state from GitHub Actions cache
+        if: ${{ !inputs.force_cloud_pull }}
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data/tracking.db
+            data/player_maps.csv
+            data/team_logos.json
+            data/player_photos.json
+            data/player_roles.json
+            data/pinnacle_last_good.json
+            data/manifest.json
+            data/discord_sent.json
+            data/discord_results_sent.json
+            models
+          key: kprlab-state-${{ github.run_id }}
+          restore-keys: |
+            kprlab-state-
+
+      - name: Pull state from Supabase Storage (only on cache miss or model update)
+        run: |
+          if [ "${{ inputs.force_cloud_pull }}" = "true" ]; then
+            python -m cs2model.cli cloud-pull
+          else
+            python -m cs2model.cli cloud-pull --only-if-missing
+          fi
 
       - name: Crawl recent finished CS2 maps (last 3 days)
         run: python -m cs2model.cli crawl --days 3 --no-prune
@@ -48,6 +78,23 @@ jobs:
       - name: Fetch live PrizePicks & Underdog lines and sync slate
         run: python -m cs2model.cli slate --log-picks
 
-      - name: Push updated state back to Supabase Storage
+      - name: Save updated state to GitHub Actions cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data/tracking.db
+            data/player_maps.csv
+            data/team_logos.json
+            data/player_photos.json
+            data/player_roles.json
+            data/pinnacle_last_good.json
+            data/manifest.json
+            data/discord_sent.json
+            data/discord_results_sent.json
+            models
+          key: kprlab-state-${{ github.run_id }}
+
+      - name: Push updated state back to Supabase Storage (free ingress backup)
         if: always()
         run: python -m cs2model.cli cloud-push --skip-models

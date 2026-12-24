@@ -26,6 +26,11 @@ def main(argv=None):
     sub.add_parser("sync-web", help="push latest slate and tracking.db summary to Supabase for the web app")
     cpull = sub.add_parser("cloud-pull", help="download tracking.db, player_maps.csv, models, and metadata from Supabase Storage")
     cpull.add_argument("--skip-models", action="store_true", help="skip downloading models.tar.gz")
+    cpull.add_argument(
+        "--only-if-missing",
+        action="store_true",
+        help="skip downloading state files already present locally (and only pull models.tar.gz if its remote ETag changed)",
+    )
     cpush = sub.add_parser("cloud-push", help="upload tracking.db, player_maps.csv, models, and metadata to Supabase Storage")
     cpush.add_argument("--skip-models", action="store_true", help="skip uploading models.tar.gz")
     bf = sub.add_parser("backfill-chunk", help="crawl a historical date chunk, merge with latest cloud player_maps.csv, and push only player_maps.csv.gz")
@@ -91,7 +96,7 @@ def main(argv=None):
         print("synced KPR Lab web snapshot to Supabase")
     elif a.cmd == "cloud-pull":
         from .tracking.storage_sync import pull_state
-        if not pull_state(include_models=not a.skip_models):
+        if not pull_state(include_models=not a.skip_models, only_if_missing=a.only_if_missing):
             raise SystemExit("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set")
         print("pulled KPR Lab state from Supabase Storage")
     elif a.cmd == "cloud-push":
