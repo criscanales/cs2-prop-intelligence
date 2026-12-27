@@ -102,6 +102,27 @@ Polymarket beats the Elo fallback in every tier (S 0.648 vs 0.676, A 0.659 vs 0.
 0.75 -> 0.80), so stretching the price helps a little on B/C but not on S/A, and blending in Elo adds nothing.
 Polymarket is used as a match-odds source (after Pinnacle, before Thunderpick) with its price as-is.
 
+## Pre-match bookmaker closing odds ([CS2Odds](https://cs2odds.com))
+
+Pre-match closing bookmaker series prices from [CS2Odds](https://cs2odds.com) (`4,024` matches archived across
+`19 Sep - 26 Dec`, `99.6%` of quotes timestamped before scheduled start, only `1.31%` of favourites at `<= 1.03`),
+matched to `bo3.gg` results (`1,415` matches through `19 Dec`):
+
+| Slice | Matches | CS2Odds Brier | CS2Odds LL | Elo Brier | Elo LL |
+|---|---:|---:|---:|---:|---:|
+| **All matched** | 1,415 | **0.1963** | **0.5754** | 0.2204 | 0.6310 |
+| Tier S | 139 | **0.2183** | **0.6256** | 0.2274 | 0.6542 |
+| Tier A | 80 | **0.2351** | **0.6599** | 0.2770 | 0.7580 |
+| Tier B | 823 | **0.1872** | **0.5542** | 0.2114 | 0.6101 |
+| Tier C | 390 | **0.2034** | **0.5934** | 0.2276 | 0.6461 |
+| BO3 Map 3 played | 1,234 | **0.2381** | **0.6687** | 0.2435 | 0.6799 |
+
+CS2Odds closing prices beat the Elo fallback in every tier (`-0.0556` log loss overall, `-0.0981` in Tier A) and on
+BO3 Map-3 probability (`0.6687` vs `0.6799` log loss). Substituting the implied pre-match map-win probability into
+`p_win_elo` / `elo_diff` on held-out S/A/B player-maps (`n = 14,230`, `20 Oct - 19 Dec`) also reduced LightGBM error
+on both targets — especially when market and Elo disagreed by `>= 12%` (`n = 3,241`): kills MAE dropped from `4.1952`
+to `4.1515` (`4.2188 -> 4.2087` overall) and headshots MAE dropped from `2.6817` to `2.6672` (`2.6487 -> 2.6456` overall).
+
 ## 6 months of history and tier C maps as history
 
 History extended from 3 months (18 Jul - 18 Oct) to 6 (17 Apr - 18 Oct), and tier C maps added as player/team
