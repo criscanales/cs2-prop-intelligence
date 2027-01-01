@@ -39,7 +39,7 @@ def reconcile(n_lines, slate, skipped):
             "per_platform": per, "priced_matches": int(slate.match.nunique()) if len(slate) else 0}
 
 
-def run_slate(predictor=None, line_sources=("underdog", "prizepicks"), book_sources=("pinnacle", "polymarket", "thunderpick"),
+def run_slate(predictor=None, line_sources=("underdog", "prizepicks"), book_sources=("pinnacle", "polymarket", "cs2odds", "thunderpick"),
               n_sims=None, log=True, on_lines=None):
     from .inference.predict import Predictor
     predictor = predictor or Predictor()
@@ -107,7 +107,7 @@ def add_match_meta(slate, odds_at, meta=None):
 
 def prematch_odds_ok(odds_source, odds_at, start_time):
     """True only for a sportsbook/market snapshot taken before the listed start (never Elo, never in-play)."""
-    if odds_source not in ("pinnacle", "thunderpick", "polymarket"):
+    if odds_source not in ("pinnacle", "thunderpick", "polymarket", "cs2odds"):
         return False
     at, st = pd.to_datetime(odds_at, utc=True, errors="coerce"), pd.to_datetime(start_time, utc=True, errors="coerce")
     return not (pd.isna(at) or pd.isna(st)) and at < st
