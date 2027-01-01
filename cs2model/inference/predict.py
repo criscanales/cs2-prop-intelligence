@@ -694,9 +694,9 @@ def list_index(m):
     return MAPS.index(m) if m in MAPS else -1
 
 
-# tie-break between books on the same match: Pinnacle (has map ladders / OT), then Polymarket (validated in
-# docs/validation.md against the Elo fallback), then Thunderpick
-BOOK_PRIORITY = {"pinnacle": 0.02, "polymarket": 0.01}
+# tie-break between books on the same match: Pinnacle (has map ladders / OT), then Polymarket, then CS2Odds
+# (both validated in docs/validation.md against the Elo fallback), then Thunderpick
+BOOK_PRIORITY = {"pinnacle": 0.03, "polymarket": 0.02, "cs2odds": 0.01}
 
 
 def _find_odds(books, n1, n2):

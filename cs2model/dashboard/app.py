@@ -951,7 +951,7 @@ def american(p):
     return f"{-round(100 * p / (1 - p))}" if p >= 0.5 else f"+{round(100 * (1 - p) / p)}"
 
 
-ODDS_SRC = {"pinnacle": "Pinnacle", "polymarket": "Polymarket", "thunderpick": "Thunderpick", "elo": "model Elo (no odds listed)"}
+ODDS_SRC = {"pinnacle": "Pinnacle", "polymarket": "Polymarket", "cs2odds": "CS2Odds", "thunderpick": "Thunderpick", "elo": "model Elo (no odds listed)"}
 
 
 def match_card(r):

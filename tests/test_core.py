@@ -728,9 +728,56 @@ def test_match_card_odds_only_from_prematch_book_snapshots():
     st = pd.Timestamp("2026-10-21 14:00", tz="UTC")
     assert prematch_odds_ok("pinnacle", st - pd.Timedelta(minutes=30), st)
     assert prematch_odds_ok("polymarket", (st - pd.Timedelta(hours=2)).isoformat(), str(st))
+    assert prematch_odds_ok("cs2odds", st - pd.Timedelta(hours=1), st)
     assert not prematch_odds_ok("thunderpick", st + pd.Timedelta(minutes=5), st)  # in-play snapshot
     assert not prematch_odds_ok("elo", st - pd.Timedelta(hours=1), st)  # model Elo is not market odds
     assert not prematch_odds_ok("pinnacle", None, st) and not prematch_odds_ok("pinnacle", st, None)
+
+
+def test_cs2odds_parser_skips_live_and_results_and_respects_priority():
+    from datetime import datetime, timezone
+    from cs2model.inference.predict import _find_odds
+    from cs2model.scraper.books import parse_cs2odds
+    from cs2model.types import MatchOdds
+    now = datetime(2027, 1, 1, 18, 0, tzinfo=timezone.utc)
+    payload = {
+        "sections": [
+            {"key": "recent_results", "matches": [{
+                "id": "r1", "status": "finished", "scheduledStartAt": "2027-01-01T15:00:00.000Z",
+                "teamA": {"name": "OldA"}, "teamB": {"name": "OldB"},
+                "bestOf": 3, "bestOddsTeamA": 1.5, "bestOddsTeamB": 2.5,
+            }]},
+            {"key": "live", "matches": [{
+                "id": "l1", "status": "live", "scheduledStartAt": "2027-01-01T17:30:00.000Z",
+                "teamA": {"name": "LiveA"}, "teamB": {"name": "LiveB"},
+                "bestOf": 3, "bestOddsTeamA": 1.2, "bestOddsTeamB": 4.0,
+            }]},
+            {"key": "later", "matches": [{
+                "id": "u0", "status": "start_unconfirmed", "scheduledStartAt": "2027-01-02T14:00:00.000Z",
+                "teamA": {"name": "WithdrawnA"}, "teamB": {"name": "WithdrawnB"},
+                "bestOf": 3, "bestOddsTeamA": 1.5, "bestOddsTeamB": 2.5, "availableBrandCount": 0,
+            }, {
+                "id": "u_past", "status": "start_unconfirmed", "scheduledStartAt": "2027-01-01T17:46:00.000Z",
+                "teamA": {"name": "StartedA"}, "teamB": {"name": "StartedB"},
+                "bestOf": 3, "bestOddsTeamA": 1.7, "bestOddsTeamB": 2.1, "availableBrandCount": 3,
+            }, {
+                "id": "u1", "status": "scheduled_no_odds", "scheduledStartAt": "2027-01-02T16:00:00.000Z",
+                "teamA": {"name": "Fnatic"}, "teamB": {"name": "Johnny Speeds"},
+                "bestOf": 3, "bestOddsTeamA": 1.16, "bestOddsTeamB": 6.0, "availableBrandCount": 12,
+            }]},
+        ]
+    }
+    got = parse_cs2odds(payload, now=now)
+    assert len(got) == 1
+    mo = got[0]
+    assert mo.source == "cs2odds" and mo.team1 == "Fnatic" and mo.team2 == "Johnny Speeds"
+    assert mo.best_of == 3 and mo.series_dec == (1.16, 6.0)
+    assert 0.80 < mo.p_series_team1 < 0.86 and 1 in mo.p_map_team1 and mo.p_map_quoted == {}
+    # Priority: Pinnacle > Polymarket > CS2Odds > Thunderpick
+    tp = MatchOdds("thunderpick", "Fnatic", "Johnny Speeds", mo.start_time, 3, p_series_team1=0.8)
+    pm = MatchOdds("polymarket", "Fnatic", "Johnny Speeds", mo.start_time, 3, p_series_team1=0.8)
+    assert _find_odds([tp, mo], "Fnatic", "Johnny Speeds").source == "cs2odds"
+    assert _find_odds([tp, mo, pm], "Fnatic", "Johnny Speeds").source == "polymarket"
 
 
 def test_series_source_separates_quoted_series_from_map_derived():

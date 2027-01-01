@@ -22,6 +22,7 @@ PINNACLE_ESPORTS = 12
 BO3_API = "https://api.bo3.gg/api"
 POLYMARKET_API = "https://gamma-api.polymarket.com"
 POLYMARKET_MAX_SPREAD = 0.10
+CS2ODDS_API = "https://cs2odds.com/api"
 
 
 def _t(s):
@@ -231,9 +232,62 @@ def _fill_series(mo: MatchOdds) -> None:
         mo.p_map_team1.setdefault(1, mo.p_series_team1)
 
 
-def fetch_all_books(sources=("pinnacle", "polymarket", "thunderpick")) -> tuple[list[MatchOdds], list[str]]:
+def parse_cs2odds(data: dict, days_ahead: int = 3, now: datetime | None = None) -> list[MatchOdds]:
+    """Parse upcoming pre-match bookmaker odds from cs2odds.com/api/matches (never live or finished)."""
+    out, now = [], now or datetime.now(timezone.utc)
+    seen: set[str] = set()
+    for sec in (data or {}).get("sections") or []:
+        if sec.get("key") not in ("today", "tomorrow", "later"):
+            continue
+        for m in sec.get("matches") or []:
+            if (m.get("status") or "").lower() in ("live", "finished", "completed", "cancelled"):
+                continue
+            avail = m.get("availableBrandCount")
+            if avail is not None and int(avail) <= 0:
+                continue
+            mid = str(m.get("id") or m.get("slug") or "")
+            if mid and mid in seen:
+                continue
+            t1 = ((m.get("teamA") or {}).get("name") or "").strip()
+            t2 = ((m.get("teamB") or {}).get("name") or "").strip()
+            o1, o2 = m.get("bestOddsTeamA"), m.get("bestOddsTeamB")
+            st = _t(m.get("scheduledStartAt"))
+            if not (t1 and t2 and st and o1 and o2):
+                continue
+            try:
+                d1, d2 = float(o1), float(o2)
+            except (TypeError, ValueError):
+                continue
+            if d1 <= 1.0 or d2 <= 1.0:
+                continue
+            if not (now < st <= now + timedelta(days=days_ahead)):
+                continue
+            bo = int(m.get("bestOf") or 3)
+            mo = MatchOdds("cs2odds", t1, t2, st, bo)
+            mo.p_series_team1 = devig(d1, d2)[0]
+            mo.series_dec = (d1, d2)
+            mo.p_map_quoted = {}
+            _fill_series(mo)
+            out.append(mo)
+            if mid:
+                seen.add(mid)
+    return out
+
+
+def fetch_cs2odds(ttl=300, days_ahead=3) -> list[MatchOdds]:
+    """Single polite cached call to cs2odds.com/api/matches for pre-match bookmaker fallback odds."""
+    data = fetch_json(f"{CS2ODDS_API}/matches", ttl=ttl)
+    return parse_cs2odds(data, days_ahead=days_ahead)
+
+
+def fetch_all_books(sources=("pinnacle", "polymarket", "cs2odds", "thunderpick")) -> tuple[list[MatchOdds], list[str]]:
     res, errors = [], []
-    fns = {"pinnacle": fetch_pinnacle, "polymarket": fetch_polymarket, "thunderpick": fetch_thunderpick_via_bo3}
+    fns = {
+        "pinnacle": fetch_pinnacle,
+        "polymarket": fetch_polymarket,
+        "cs2odds": fetch_cs2odds,
+        "thunderpick": fetch_thunderpick_via_bo3,
+    }
     for s in sources:
         try:
             res.extend(fns[s]())
