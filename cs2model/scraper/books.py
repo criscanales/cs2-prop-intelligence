@@ -242,6 +242,9 @@ def parse_cs2odds(data: dict, days_ahead: int = 3, now: datetime | None = None) 
         for m in sec.get("matches") or []:
             if (m.get("status") or "").lower() in ("live", "finished", "completed", "cancelled"):
                 continue
+            avail = m.get("availableBrandCount")
+            if avail is not None and int(avail) <= 0:
+                continue
             mid = str(m.get("id") or m.get("slug") or "")
             if mid and mid in seen:
                 continue

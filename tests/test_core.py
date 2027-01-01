@@ -753,9 +753,13 @@ def test_cs2odds_parser_skips_live_and_results_and_respects_priority():
                 "bestOf": 3, "bestOddsTeamA": 1.2, "bestOddsTeamB": 4.0,
             }]},
             {"key": "later", "matches": [{
+                "id": "u0", "status": "start_unconfirmed", "scheduledStartAt": "2027-01-02T14:00:00.000Z",
+                "teamA": {"name": "WithdrawnA"}, "teamB": {"name": "WithdrawnB"},
+                "bestOf": 3, "bestOddsTeamA": 1.5, "bestOddsTeamB": 2.5, "availableBrandCount": 0,
+            }, {
                 "id": "u1", "status": "scheduled_no_odds", "scheduledStartAt": "2027-01-02T16:00:00.000Z",
                 "teamA": {"name": "Fnatic"}, "teamB": {"name": "Johnny Speeds"},
-                "bestOf": 3, "bestOddsTeamA": 1.16, "bestOddsTeamB": 6.0,
+                "bestOf": 3, "bestOddsTeamA": 1.16, "bestOddsTeamB": 6.0, "availableBrandCount": 12,
             }]},
         ]
     }
