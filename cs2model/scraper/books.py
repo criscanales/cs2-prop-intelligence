@@ -260,7 +260,7 @@ def parse_cs2odds(data: dict, days_ahead: int = 3, now: datetime | None = None) 
                 continue
             if d1 <= 1.0 or d2 <= 1.0:
                 continue
-            if not (now - timedelta(hours=6) <= st <= now + timedelta(days=days_ahead)):
+            if not (now < st <= now + timedelta(days=days_ahead)):
                 continue
             bo = int(m.get("bestOf") or 3)
             mo = MatchOdds("cs2odds", t1, t2, st, bo)
